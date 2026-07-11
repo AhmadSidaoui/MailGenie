@@ -1,0 +1,10 @@
+Gmail Analyzer server running at http://localhost:3901
+Error: read ECONNRESET
+    at C:\Users\Ahmad Sidaoui\Desktop\Gmail Analyzer\server\node_modules\pg-pool\index.js:45:11
+    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async getTodaysClassified (file:///C:/Users/Ahmad%20Sidaoui/Desktop/Gmail%20Analyzer/server/src/db.js:75:20)
+    at async file:///C:/Users/Ahmad%20Sidaoui/Desktop/Gmail%20Analyzer/server/src/index.js:33:18 {
+  errno: -4077,
+  code: 'ECONNRESET',
+  syscall: 'read'
+}

@@ -1,0 +1,192 @@
+import { useEffect, useState, useCallback } from 'react';
+import EmailGraph, { CATEGORY_COLOR } from './EmailGraph';
+import GraphErrorBoundary from './GraphErrorBoundary';
+import './App.css';
+
+const API_BASE = 'http://localhost:3901';
+const API_URL = `${API_BASE}/api/emails/today`;
+const CACHED_URL = `${API_BASE}/api/emails/cached`;
+
+const FILTER_KEYS = ['ALL', 'REJECTION', 'REPLY', 'NOT_JOB_RELATED', 'UNKNOWN'];
+
+function formatDate(dateStr) {
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+function stripEmailBrackets(from) {
+  return from.replace(/<[^>]+>/g, '').trim() || from;
+}
+
+export default function App() {
+  const [emails, setEmails] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [filter, setFilter] = useState('ALL');
+  const [selected, setSelected] = useState(null);
+  const [deleteFromGmail, setDeleteFromGmail] = useState(false);
+
+  // Fast, DB-only paint: shows whatever's already classified immediately,
+  // so there's something to look at and click on the moment the page opens.
+  const loadCached = useCallback(async () => {
+    try {
+      const res = await fetch(CACHED_URL);
+      const data = await res.json();
+      if (res.ok && data.emails.length > 0) setEmails(data.emails);
+    } catch {
+      // Silent — the full load() below will surface any real connectivity error.
+    }
+  }, []);
+
+  // Slower, authoritative sync: fetches from Gmail and classifies anything
+  // new. Runs in the background — it never blocks the graph the user is
+  // already looking at, and preserves the current selection if it survives.
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(API_URL);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Request failed');
+      setEmails(data.emails);
+      setSelected((prev) => (prev ? data.emails.find((e) => e.id === prev.id) || null : null));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadCached().then(load);
+  }, [loadCached, load]);
+
+  // Optimistic delete: the node vanishes from the graph the instant it's
+  // confirmed, before the network round-trip even starts. The DELETE call
+  // (and the optional Gmail Trash call inside it) runs in the background;
+  // it's only rolled back — node restored, error shown — if that call
+  // actually fails, which should be rare.
+  const handleDelete = useCallback(() => {
+    if (!selected) return;
+    const confirmMsg = deleteFromGmail
+      ? 'Remove this email from the board and move it to Gmail Trash? You can still restore it from Trash within 30 days.'
+      : 'Remove this email from the board? It will stay in your Gmail inbox and may reappear on the next refresh.';
+    if (!window.confirm(confirmMsg)) return;
+
+    const target = selected;
+    setEmails((prev) => prev.filter((e) => e.id !== target.id));
+    setSelected(null);
+    setDeleteFromGmail(false);
+
+    fetch(`${API_BASE}/api/emails/${target.id}?fromGmail=${deleteFromGmail}`, { method: 'DELETE' })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Delete failed');
+      })
+      .catch((err) => {
+        setEmails((prev) => (prev.some((e) => e.id === target.id) ? prev : [...prev, target]));
+        window.alert(`Couldn't delete "${target.subject}": ${err.message}. It's been restored.`);
+      });
+  }, [selected, deleteFromGmail]);
+
+  const counts = emails.reduce((acc, e) => {
+    acc[e.category] = (acc[e.category] || 0) + 1;
+    return acc;
+  }, {});
+
+  const visible = filter === 'ALL' ? emails : emails.filter((e) => e.category === filter);
+
+  return (
+    <div className="page">
+      <header className="header">
+        <div>
+          <h1>Gmail Job Analyzer</h1>
+          {loading && emails.length > 0 && <p className="sync-note">Syncing latest emails…</p>}
+        </div>
+        <button onClick={load} disabled={loading}>
+          {loading ? 'Refreshing…' : 'Refresh'}
+        </button>
+      </header>
+
+      <div className="filters">
+        {FILTER_KEYS.map((key) => (
+          <button
+            key={key}
+            className={filter === key ? 'filter active' : 'filter'}
+            onClick={() => {
+              setFilter(key);
+              setSelected(null);
+            }}
+          >
+            {key !== 'ALL' && (
+              <span className="dot" style={{ background: CATEGORY_COLOR[key] }} />
+            )}
+            {key === 'ALL' ? `All (${emails.length})` : `${key.replace('_', ' ')} (${counts[key] || 0})`}
+          </button>
+        ))}
+      </div>
+
+      {error && <div className="error">Error: {error}</div>}
+      {loading && emails.length === 0 && <div className="loading">Loading today's emails…</div>}
+      {!loading && !error && emails.length === 0 && (
+        <div className="empty">No emails found for today.</div>
+      )}
+
+      {visible.length > 0 && (
+        <div className="graph-wrap">
+          <GraphErrorBoundary>
+            <EmailGraph emails={visible} selectedId={selected?.id} onSelect={setSelected} />
+          </GraphErrorBoundary>
+
+          {selected && (
+            <div className="detail-panel">
+              <button className="detail-close" onClick={() => setSelected(null)}>
+                ×
+              </button>
+              <span
+                className="detail-badge"
+                style={{ background: `${CATEGORY_COLOR[selected.category]}22`, color: CATEGORY_COLOR[selected.category] }}
+              >
+                {selected.categoryLabel}
+              </span>
+              <h2>{selected.subject}</h2>
+              <div className="detail-meta">
+                {stripEmailBrackets(selected.from)} · {formatDate(selected.date)}
+              </div>
+              <p className="detail-reason">{selected.reason}</p>
+              <p className="detail-snippet">{selected.snippet}</p>
+              <a
+                className="detail-link"
+                href={`https://mail.google.com/mail/u/0/#all/${selected.threadId}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open in Gmail ↗
+              </a>
+
+              <div className="detail-danger">
+                <label className="delete-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={deleteFromGmail}
+                    onChange={(e) => setDeleteFromGmail(e.target.checked)}
+                  />
+                  Also move to Gmail Trash
+                </label>
+                <button className="detail-delete" onClick={handleDelete}>
+                  Remove from board
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
