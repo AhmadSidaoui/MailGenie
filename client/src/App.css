@@ -31,6 +31,58 @@
   cursor: pointer;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.user-email {
+  font-size: 13px;
+  color: var(--text);
+  opacity: 0.8;
+}
+
+.logout-button {
+  background: transparent !important;
+}
+
+.auth-screen {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+  padding: 24px;
+}
+
+.auth-screen h1 {
+  font-size: 28px;
+}
+
+.auth-screen p {
+  color: var(--text);
+  max-width: 380px;
+  margin: 0;
+}
+
+.google-signin {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 10px 20px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #150a1f;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.google-signin:hover {
+  opacity: 0.9;
+}
+
 .header button:disabled {
   opacity: 0.6;
   cursor: default;

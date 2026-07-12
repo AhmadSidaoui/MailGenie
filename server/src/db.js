@@ -2,15 +2,38 @@ import pg from 'pg';
 
 const { Pool } = pg;
 
-const pool = new Pool({
+export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
+  max: 5,
+  keepAlive: true,
+  // Recycle idle connections well before Render's external Postgres (or an
+  // intermediate NAT) has a chance to silently drop them — a client sitting
+  // on a dead connection hangs the *next* query until it times out, rather
+  // than failing fast.
+  idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 10000,
+});
+
+pool.on('error', (err) => {
+  console.error('Unexpected Postgres pool error (idle client likely dropped):', err.message);
 });
 
 export async function ensureSchema() {
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      google_id TEXT UNIQUE NOT NULL,
+      email TEXT NOT NULL,
+      refresh_token TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS classified_emails (
-      id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      id TEXT NOT NULL,
       thread_id TEXT NOT NULL,
       from_address TEXT NOT NULL,
       subject TEXT NOT NULL,
@@ -19,18 +42,59 @@ export async function ensureSchema() {
       category TEXT NOT NULL,
       category_label TEXT NOT NULL,
       reason TEXT,
-      classified_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      classified_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, id)
     )
   `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_classified_emails_user_date
+      ON classified_emails (user_id, email_date DESC)
+  `);
+
+  // Same shape connect-pg-simple expects. Created here (via the pool we
+  // already know is reliable) instead of relying on its own
+  // createTableIfMissing — that path was retrying in a tight, failing loop.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS session (
+      sid VARCHAR NOT NULL COLLATE "default",
+      sess JSON NOT NULL,
+      expire TIMESTAMP(6) NOT NULL,
+      PRIMARY KEY (sid)
+    )
+  `);
+  await pool.query('CREATE INDEX IF NOT EXISTS "IDX_session_expire" ON session (expire)');
+}
+
+// Finds or creates a user by their Google account id, keeping whatever
+// refresh_token was previously stored if this login didn't return a new one
+// (Google only issues one on first consent, or when prompt=consent forces it).
+export async function upsertUser({ googleId, email, refreshToken }) {
+  const { rows } = await pool.query(
+    `INSERT INTO users (google_id, email, refresh_token)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (google_id) DO UPDATE SET
+       email = EXCLUDED.email,
+       refresh_token = COALESCE(EXCLUDED.refresh_token, users.refresh_token)
+     RETURNING id, google_id, email, refresh_token`,
+    [googleId, email, refreshToken || null]
+  );
+  return rows[0];
+}
+
+export async function getUserById(id) {
+  const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [id]);
+  return rows[0] || null;
 }
 
 // Looks up which of today's Gmail message ids have already been classified
-// and stored, so we never re-spend a Gemini call on an email we've seen.
-export async function getCachedByIds(ids) {
+// and stored for this user, so we never re-spend a Gemini call on an email
+// we've seen.
+export async function getCachedByIds(userId, ids) {
   if (ids.length === 0) return new Map();
   const { rows } = await pool.query(
-    'SELECT * FROM classified_emails WHERE id = ANY($1::text[])',
-    [ids]
+    'SELECT * FROM classified_emails WHERE user_id = $1 AND id = ANY($2::text[])',
+    [userId, ids]
   );
   return new Map(rows.map((r) => [r.id, r]));
 }
@@ -38,14 +102,15 @@ export async function getCachedByIds(ids) {
 // Persists successful classifications only — transient failures (Gemini
 // rate limits, depleted credits) are intentionally never cached, so the
 // next fetch retries them instead of getting stuck as "Unclassified" forever.
-export async function insertClassified(emails) {
+export async function insertClassified(userId, emails) {
   for (const e of emails) {
     await pool.query(
       `INSERT INTO classified_emails
-        (id, thread_id, from_address, subject, email_date, snippet, category, category_label, reason)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       ON CONFLICT (id) DO NOTHING`,
+        (user_id, id, thread_id, from_address, subject, email_date, snippet, category, category_label, reason)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (user_id, id) DO NOTHING`,
       [
+        userId,
         e.id,
         e.threadId,
         e.from,
@@ -60,21 +125,22 @@ export async function insertClassified(emails) {
   }
 }
 
-export async function deleteById(id) {
-  await pool.query('DELETE FROM classified_emails WHERE id = $1', [id]);
+export async function deleteById(userId, id) {
+  await pool.query('DELETE FROM classified_emails WHERE user_id = $1 AND id = $2', [userId, id]);
 }
 
-// Fast, Gmail-free read of whatever's already classified for today — lets
-// the frontend paint immediately while the slower Gmail+Gemini fetch runs.
-export async function getTodaysClassified() {
+// Fast, Gmail-free read of whatever's already classified for today for this
+// user — lets the frontend paint immediately while the slower Gmail+Gemini
+// fetch runs.
+export async function getTodaysClassified(userId) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const tomorrow = new Date(today);
   tomorrow.setDate(tomorrow.getDate() + 1);
 
   const { rows } = await pool.query(
-    'SELECT * FROM classified_emails WHERE email_date >= $1 AND email_date < $2 ORDER BY email_date DESC',
-    [today, tomorrow]
+    'SELECT * FROM classified_emails WHERE user_id = $1 AND email_date >= $2 AND email_date < $3 ORDER BY email_date DESC',
+    [userId, today, tomorrow]
   );
   return rows;
 }

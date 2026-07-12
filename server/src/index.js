@@ -1,15 +1,55 @@
 import 'dotenv/config';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
-import cors from 'cors';
-import { getAuthedClient } from './auth.js';
-import { fetchTodaysEmails, trashMessage } from './gmail.js';
+import session from 'express-session';
+import connectPgSimple from 'connect-pg-simple';
+import { trashMessage, fetchTodaysEmails } from './gmail.js';
 import { classifyEmails } from './classify.js';
-import { ensureSchema, getCachedByIds, insertClassified, deleteById, getTodaysClassified } from './db.js';
+import {
+  pool,
+  ensureSchema,
+  getCachedByIds,
+  insertClassified,
+  deleteById,
+  getTodaysClassified,
+} from './db.js';
+import { authRouter, requireAuth } from './authRoutes.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLIENT_DIST = path.join(__dirname, '..', '..', 'client', 'dist');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+const isProd = process.env.NODE_ENV === 'production';
 
-app.use(cors());
+// Required behind Render's TLS-terminating proxy so Express's view of
+// req.secure/protocol matches reality (affects secure cookies).
+app.set('trust proxy', 1);
+
+const PgSession = connectPgSimple(session);
+app.use(
+  session({
+    // createTableIfMissing is deliberately omitted (defaults to false) — the
+    // session table is created in ensureSchema() via the same pool instead,
+    // since connect-pg-simple's own table-check-and-create path was retrying
+    // in a tight, failing loop against this DB.
+    store: new PgSession({ pool, tableName: 'session' }),
+    secret: process.env.SESSION_SECRET,
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      httpOnly: true,
+      secure: isProd,
+      // 'lax' (not 'strict') because the OAuth callback is a cross-site
+      // top-level navigation that 'strict' cookies aren't reliably sent on.
+      sameSite: 'lax',
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    },
+  })
+);
+
+app.use('/auth', authRouter);
 
 function rowToEmail(row) {
   return {
@@ -28,9 +68,9 @@ function rowToEmail(row) {
 // DB-only read, no Gmail/Gemini calls — lets the frontend paint instantly
 // with whatever's already classified while it kicks off the slower
 // /api/emails/today fetch in the background.
-app.get('/api/emails/cached', async (req, res) => {
+app.get('/api/emails/cached', requireAuth, async (req, res) => {
   try {
-    const rows = await getTodaysClassified();
+    const rows = await getTodaysClassified(req.user.id);
     const emails = rows.map(rowToEmail);
     res.json({ count: emails.length, emails });
   } catch (err) {
@@ -39,17 +79,16 @@ app.get('/api/emails/cached', async (req, res) => {
   }
 });
 
-app.get('/api/emails/today', async (req, res) => {
+app.get('/api/emails/today', requireAuth, async (req, res) => {
   try {
-    const authClient = getAuthedClient();
-    const emails = await fetchTodaysEmails(authClient);
+    const emails = await fetchTodaysEmails(req.authClient);
 
-    const cached = await getCachedByIds(emails.map((e) => e.id));
+    const cached = await getCachedByIds(req.user.id, emails.map((e) => e.id));
     const toClassify = emails.filter((e) => !cached.has(e.id));
 
     const freshlyClassified = await classifyEmails(toClassify);
     const successful = freshlyClassified.filter((e) => e.categoryLabel !== 'Could not classify');
-    await insertClassified(successful);
+    await insertClassified(req.user.id, successful);
 
     const merged = emails.map((e) => {
       const row = cached.get(e.id);
@@ -66,6 +105,9 @@ app.get('/api/emails/today', async (req, res) => {
 
     res.json({ count: merged.length, emails: merged, cachedCount: cached.size });
   } catch (err) {
+    if (err.message?.includes('invalid_grant')) {
+      return res.status(401).json({ error: 'Gmail access was revoked. Please sign in again.' });
+    }
     console.error(err);
     res.status(500).json({ error: err.message });
   }
@@ -74,23 +116,35 @@ app.get('/api/emails/today', async (req, res) => {
 // Always removes the classification record. If `fromGmail=true` is passed,
 // also moves the underlying message to Gmail's Trash (recoverable there for
 // 30 days) — this endpoint never permanently deletes anything.
-app.delete('/api/emails/:id', async (req, res) => {
+app.delete('/api/emails/:id', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
     const fromGmail = req.query.fromGmail === 'true';
 
     if (fromGmail) {
-      const authClient = getAuthedClient();
-      await trashMessage(authClient, id);
+      await trashMessage(req.authClient, id);
     }
-    await deleteById(id);
+    await deleteById(req.user.id, id);
 
     res.json({ ok: true, trashedInGmail: fromGmail });
   } catch (err) {
+    if (err.message?.includes('invalid_grant')) {
+      return res.status(401).json({ error: 'Gmail access was revoked. Please sign in again.' });
+    }
     console.error(err);
     res.status(500).json({ error: err.message });
   }
 });
+
+if (isProd) {
+  app.use(express.static(CLIENT_DIST));
+  // Express 5's path-to-regexp rejects a bare '*' route — a no-path
+  // catch-all middleware serves the SPA shell for any route not already
+  // handled above (auth/api routes and static files take precedence).
+  app.use((req, res) => {
+    res.sendFile(path.join(CLIENT_DIST, 'index.html'));
+  });
+}
 
 ensureSchema()
   .then(() => {

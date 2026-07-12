@@ -3,10 +3,6 @@ import EmailGraph, { CATEGORY_COLOR } from './EmailGraph';
 import GraphErrorBoundary from './GraphErrorBoundary';
 import './App.css';
 
-const API_BASE = 'http://localhost:3901';
-const API_URL = `${API_BASE}/api/emails/today`;
-const CACHED_URL = `${API_BASE}/api/emails/cached`;
-
 const FILTER_KEYS = ['ALL', 'REJECTION', 'REPLY', 'NOT_JOB_RELATED', 'UNKNOWN'];
 
 function formatDate(dateStr) {
@@ -25,6 +21,52 @@ function stripEmailBrackets(from) {
 }
 
 export default function App() {
+  const [authChecked, setAuthChecked] = useState(false);
+  const [userEmail, setUserEmail] = useState(null);
+  const [authError, setAuthError] = useState(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get('auth_error');
+    if (err) {
+      setAuthError(err === 'sign_in_failed' ? 'Sign-in failed. Please try again.' : err);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    fetch('/auth/me')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => setUserEmail(data?.email || null))
+      .finally(() => setAuthChecked(true));
+  }, []);
+
+  if (!authChecked) {
+    return <div className="auth-screen" />;
+  }
+
+  if (!userEmail) {
+    return (
+      <div className="auth-screen">
+        <h1>Gmail Job Analyzer</h1>
+        <p>See today's job-application emails classified and mapped as a rotating sphere.</p>
+        {authError && <div className="error">{authError}</div>}
+        <a className="google-signin" href="/auth/google">
+          Sign in with Google
+        </a>
+      </div>
+    );
+  }
+
+  return (
+    <Dashboard
+      userEmail={userEmail}
+      onLogout={() => {
+        fetch('/auth/logout', { method: 'POST' }).finally(() => setUserEmail(null));
+      }}
+    />
+  );
+}
+
+function Dashboard({ userEmail, onLogout }) {
   const [emails, setEmails] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -36,7 +78,7 @@ export default function App() {
   // so there's something to look at and click on the moment the page opens.
   const loadCached = useCallback(async () => {
     try {
-      const res = await fetch(CACHED_URL);
+      const res = await fetch('/api/emails/cached');
       const data = await res.json();
       if (res.ok && data.emails.length > 0) setEmails(data.emails);
     } catch {
@@ -51,7 +93,7 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(API_URL);
+      const res = await fetch('/api/emails/today');
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Request failed');
       setEmails(data.emails);
@@ -84,7 +126,7 @@ export default function App() {
     setSelected(null);
     setDeleteFromGmail(false);
 
-    fetch(`${API_BASE}/api/emails/${target.id}?fromGmail=${deleteFromGmail}`, { method: 'DELETE' })
+    fetch(`/api/emails/${target.id}?fromGmail=${deleteFromGmail}`, { method: 'DELETE' })
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Delete failed');
@@ -109,9 +151,15 @@ export default function App() {
           <h1>Gmail Job Analyzer</h1>
           {loading && emails.length > 0 && <p className="sync-note">Syncing latest emails…</p>}
         </div>
-        <button onClick={load} disabled={loading}>
-          {loading ? 'Refreshing…' : 'Refresh'}
-        </button>
+        <div className="header-actions">
+          <span className="user-email">{userEmail}</span>
+          <button onClick={load} disabled={loading}>
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </button>
+          <button className="logout-button" onClick={onLogout}>
+            Sign out
+          </button>
+        </div>
       </header>
 
       <div className="filters">

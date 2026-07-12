@@ -10,6 +10,21 @@ export const CATEGORY_COLOR = {
 const CATEGORY_ORDER = ['REJECTION', 'REPLY', 'NOT_JOB_RELATED', 'UNKNOWN'];
 const RADIUS = 170;
 const TURNS = 8;
+const SPAWN_DUR = 800;
+const REFLOW_DUR = 550;
+const CORE_DEATH_DUR = 260;
+const CORE_POP_FRACTION = 0.35;
+const PARTICLES_PER_BURST = 16;
+
+// Spring constants for the neighbor-connection physics — tuned for a loose,
+// elastic feel rather than physical accuracy.
+const HOME_K = 0.018;
+const EDGE_K = 0.1;
+const OFFSET_DAMPING = 0.8;
+
+function easeOutCubic(t) {
+  return 1 - (1 - t) ** 3;
+}
 
 // Lays nodes out along a spiral that winds from the top of a sphere to the
 // bottom (a "helix sphere") rather than scattering them. Nodes are grouped
@@ -36,6 +51,20 @@ function helixSpherePositions(emails) {
   });
 }
 
+// Position a node's helix anchor is currently tweening through, given its
+// from/to reflow state at a point in time — used so a node that's mid-reflow
+// when the data changes again starts its *next* tween from where it visually
+// is, not where it was originally headed (avoids a visible jump).
+function currentTweenPosition(n, elapsed) {
+  const t = Math.max(0, Math.min(1, (elapsed - n.transStart) / n.transDur));
+  const eased = easeOutCubic(t);
+  return {
+    x: n.fx + (n.tx - n.fx) * eased,
+    y: n.fy + (n.ty - n.fy) * eased,
+    z: n.fz + (n.tz - n.fz) * eased,
+  };
+}
+
 export default function EmailGraph({ emails, selectedId, onSelect }) {
   const containerRef = useRef();
   const canvasRef = useRef();
@@ -46,11 +75,14 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
   // at 60fps with real-time drag/zoom.
   const state = useRef({
     nodes: [],
+    particles: [],
     rotY: 0.4,
     rotX: -0.18,
     velY: 0.00028,
     velX: 0,
     dragging: false,
+    draggedNodeId: null,
+    dragWorld: null,
     moved: 0,
     lastX: 0,
     lastY: 0,
@@ -63,23 +95,119 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
     seenIds: new Set(),
   }).current;
 
-  // Recomputes the helix layout whenever the (filtered) email set changes —
-  // but only nodes that have never been seen before get a spawn-in
-  // animation. A background sync that returns the same emails (or adds a
-  // couple of new ones) shouldn't replay the whole cloud's entrance; only
-  // the genuinely new nodes should animate in, timed from "now" rather than
-  // the original mount so they still grow in properly instead of snapping.
+  // Bursts a node into a handful of small particles flying outward in random
+  // directions — called the moment a node starts dying, from whatever
+  // position it's actually at (including any drag/spring offset).
+  function spawnExplosion(n, now) {
+    const cur = currentTweenPosition(n, now);
+    const ox = cur.x + (n.ox || 0);
+    const oy = cur.y + (n.oy || 0);
+    const oz = cur.z + (n.oz || 0);
+    const hex = CATEGORY_COLOR[n.category] || '#999';
+    for (let i = 0; i < PARTICLES_PER_BURST; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      const speed = 1.3 + Math.random() * 2.4;
+      state.particles.push({
+        x: ox,
+        y: oy,
+        z: oz,
+        vx: Math.sin(phi) * Math.cos(theta) * speed,
+        vy: Math.sin(phi) * Math.sin(theta) * speed,
+        vz: Math.cos(phi) * speed,
+        born: now,
+        life: 420 + Math.random() * 280,
+        size: 1.3 + Math.random() * 1.9,
+        color: hex,
+      });
+    }
+  }
+
+  // Recomputes the helix layout whenever the (filtered) email set changes.
+  // Three kinds of nodes get three different treatments so the sphere never
+  // just snaps to a new shape:
+  //  - genuinely new ids grow in from the center
+  //  - ids still present smoothly tween from their current on-screen spot to
+  //    their new slot in the spiral, and keep their live spring offset so a
+  //    node being dragged (or still settling from one) doesn't jump
+  //  - ids that dropped out (deleted, or filtered away) explode into
+  //    particles instead of just vanishing
   useEffect(() => {
+    const now = state.lastElapsed;
+    const prevById = new Map(state.nodes.map((n) => [n.id, n]));
     const positioned = helixSpherePositions(emails);
+    const nextIds = new Set(emails.map((e) => e.id));
+
     let freshIndex = 0;
-    state.nodes = positioned.map((n) => {
-      const isNew = !state.seenIds.has(n.id);
-      if (isNew) state.seenIds.add(n.id);
+    const updated = positioned.map((n) => {
+      const prev = prevById.get(n.id);
+      if (prev) {
+        const cur = currentTweenPosition(prev, now);
+        return {
+          ...prev,
+          ...n,
+          size: prev.size,
+          fx: cur.x,
+          fy: cur.y,
+          fz: cur.z,
+          tx: n.x,
+          ty: n.y,
+          tz: n.z,
+          transStart: now,
+          transDur: REFLOW_DUR,
+          dying: false,
+        };
+      }
+      state.seenIds.add(n.id);
+      const spawnDelay = state.lastElapsed + freshIndex++ * 12;
       return {
         ...n,
-        spawnDelay: isNew ? state.lastElapsed + freshIndex++ * 12 : -1,
+        fx: 0,
+        fy: 0,
+        fz: 0,
+        tx: n.x,
+        ty: n.y,
+        tz: n.z,
+        transStart: now,
+        transDur: SPAWN_DUR,
+        spawnDelay,
+        dying: false,
+        phase: Math.random() * Math.PI * 2,
+        ox: 0,
+        oy: 0,
+        oz: 0,
+        ovx: 0,
+        ovy: 0,
+        ovz: 0,
       };
     });
+
+    // Nodes present a moment ago but gone now (delete, or filtered out)
+    // explode into particles instead of disappearing outright, unless
+    // they're already mid-death from an even earlier change.
+    const dying = state.nodes
+      .filter((n) => !nextIds.has(n.id))
+      .map((n) => {
+        if (n.dying) return n;
+        spawnExplosion(n, now);
+        return { ...n, dying: true, deathStart: now };
+      });
+
+    // A couple of nearest neighbours per node (by rest position) — used both
+    // for the always-on shimmering web and as spring connections: dragging
+    // one node tugs at these, which tug at theirs in turn.
+    updated.forEach((a) => {
+      const withDist = updated
+        .filter((b) => b !== a)
+        .map((b) => ({ id: b.id, d: Math.hypot(a.tx - b.tx, a.ty - b.ty, a.tz - b.tz) }))
+        .sort((p, q) => p.d - q.d)
+        .slice(0, 2);
+      a.neighborIds = withDist.map((p) => p.id);
+      a.restDist = Object.fromEntries(withDist.map((p) => [p.id, p.d]));
+    });
+
+    state.nodes = [...updated, ...dying];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [emails]);
 
   // selectedId changes on every click; the render loop below is set up once
@@ -99,6 +227,8 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
     let W = 0;
     let H = 0;
     const DPR = Math.min(window.devicePixelRatio || 1, 2);
+    let displayRotX = state.rotX;
+    let displayRotY = state.rotY;
 
     function resize() {
       const rect = container.getBoundingClientRect();
@@ -114,17 +244,37 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
     resizeObserver.observe(container);
     resize();
 
-    function project(p) {
-      const cosY = Math.cos(state.rotY);
-      const sinY = Math.sin(state.rotY);
+    // Rotates a LOCAL (pre-rotation) point into world/view space using the
+    // given angles — shared by the main projection and the node-drag math,
+    // which needs to go the other way (world -> local) to store a drag as a
+    // local offset that then rotates naturally with the rest of the sphere.
+    function rotateLocalToWorld(p, rotY, rotX) {
+      const cosY = Math.cos(rotY);
+      const sinY = Math.sin(rotY);
       const x1 = p.x * cosY - p.z * sinY;
       const z1 = p.x * sinY + p.z * cosY;
-      const cosX = Math.cos(state.rotX);
-      const sinX = Math.sin(state.rotX);
+      const cosX = Math.cos(rotX);
+      const sinX = Math.sin(rotX);
       const y1 = p.y * cosX - z1 * sinX;
       const z2 = p.y * sinX + z1 * cosX;
-      const persp = state.distance / (state.distance + z2);
-      return { sx: x1 * persp, sy: y1 * persp, scale: persp, z: z2 };
+      return { x: x1, y: y1, z: z2 };
+    }
+    function rotateWorldToLocal(p, rotY, rotX) {
+      const cosX = Math.cos(rotX);
+      const sinX = Math.sin(rotX);
+      const y = p.y * cosX + p.z * sinX;
+      const z1 = -p.y * sinX + p.z * cosX;
+      const cosY = Math.cos(rotY);
+      const sinY = Math.sin(rotY);
+      const x = p.x * cosY + z1 * sinY;
+      const z = -p.x * sinY + z1 * cosY;
+      return { x, y, z };
+    }
+
+    function project(p) {
+      const world = rotateLocalToWorld(p, displayRotY, displayRotX);
+      const persp = state.distance / (state.distance + world.z);
+      return { sx: world.x * persp, sy: world.y * persp, scale: persp, z: world.z };
     }
 
     function nodeAt(clientX, clientY) {
@@ -134,7 +284,7 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
       let best = null;
       let bestDist = 999;
       for (const p of state.lastProjected) {
-        if (p.alpha < 0.3) continue;
+        if (p.alpha < 0.3 || p.e.dying) continue;
         const d = Math.hypot(mx - p.x, my - p.y);
         const hitR = Math.max(10, p.r + 6);
         if (d < hitR && d < bestDist) {
@@ -146,14 +296,52 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
     }
 
     function handlePointerDown(ev) {
-      state.dragging = true;
+      const hit = nodeAt(ev.clientX, ev.clientY);
       state.moved = 0;
       state.lastX = ev.clientX;
       state.lastY = ev.clientY;
       canvas.classList.add('dragging');
       canvas.setPointerCapture(ev.pointerId);
+
+      if (hit) {
+        // Grabbing a specific node: pause sphere auto-rotation and switch to
+        // moving just this node (and, via the spring sim, whatever it's
+        // connected to) rather than rotating the whole view.
+        state.draggedNodeId = hit.id;
+        const cur = currentTweenPosition(hit, state.lastElapsed);
+        const local = { x: cur.x + hit.ox, y: cur.y + hit.oy, z: cur.z + hit.oz };
+        state.dragWorld = rotateLocalToWorld(local, state.rotY, state.rotX);
+        return;
+      }
+      state.dragging = true;
+      state.idleCruise = false;
     }
     function handlePointerMove(ev) {
+      if (state.draggedNodeId) {
+        const dx = ev.clientX - state.lastX;
+        const dy = ev.clientY - state.lastY;
+        state.moved += Math.abs(dx) + Math.abs(dy);
+        state.lastX = ev.clientX;
+        state.lastY = ev.clientY;
+
+        const n = state.nodes.find((nn) => nn.id === state.draggedNodeId);
+        if (n && state.dragWorld) {
+          const persp = state.distance / (state.distance + state.dragWorld.z);
+          state.dragWorld.x += dx / persp;
+          state.dragWorld.y += dy / persp;
+
+          const local = rotateWorldToLocal(state.dragWorld, state.rotY, state.rotX);
+          const cur = currentTweenPosition(n, state.lastElapsed);
+          n.ox = local.x - cur.x;
+          n.oy = local.y - cur.y;
+          n.oz = local.z - cur.z;
+          n.ovx = 0;
+          n.ovy = 0;
+          n.ovz = 0;
+        }
+        return;
+      }
+
       if (!state.dragging) {
         const hit = nodeAt(ev.clientX, ev.clientY);
         state.hoveredId = hit ? hit.id : null;
@@ -181,6 +369,18 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
       state.lastY = ev.clientY;
     }
     function handlePointerUp(ev) {
+      if (state.draggedNodeId) {
+        const id = state.draggedNodeId;
+        const wasClick = state.moved < 6;
+        state.draggedNodeId = null;
+        state.dragWorld = null;
+        canvas.classList.remove('dragging');
+        if (wasClick) {
+          const n = state.nodes.find((nn) => nn.id === id);
+          onSelect(n || null);
+        }
+        return;
+      }
       if (state.dragging && state.moved < 6) {
         const hit = nodeAt(ev.clientX, ev.clientY);
         onSelect(hit || null);
@@ -209,35 +409,158 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
       state.lastElapsed = elapsed;
 
       state.distance += (state.targetDistance - state.distance) * 0.08;
-      if (!state.dragging) {
-        state.rotY += state.velY;
+      if (!state.dragging && !state.draggedNodeId) {
         state.rotX += state.velX;
         state.rotX = Math.max(-1.4, Math.min(1.4, state.rotX));
-        state.velY *= 0.985;
         state.velX *= 0.9;
-        if (!reducedMotion && Math.abs(state.velY) < 0.00015) state.velY = 0.00028;
+
+        if (!reducedMotion && Math.abs(state.velY) < 0.0002) state.idleCruise = true;
+        if (state.idleCruise && !reducedMotion) {
+          // Rotation speed itself drifts up and down over roughly half a
+          // minute instead of holding one constant rate — reads as an
+          // organic tumble rather than a motor spinning at fixed RPM.
+          state.velY = 0.00042 + Math.sin(elapsed * 0.00018) * 0.00026;
+        } else if (!state.idleCruise) {
+          state.velY *= 0.985;
+        }
+        state.rotY += state.velY;
       }
+
+      // A secondary nod/roll layered on top of the drag-controlled tilt,
+      // plus a stronger multi-frequency breathing scale — keeps the sphere
+      // feeling alive even when nothing else is changing, without fighting
+      // the user's drag.
+      displayRotY = state.rotY;
+      displayRotX = reducedMotion
+        ? state.rotX
+        : state.rotX + Math.sin(elapsed * 0.00035) * 0.08 + Math.sin(elapsed * 0.00091) * 0.04;
+      const breathe = reducedMotion
+        ? 1
+        : 1 + Math.sin(elapsed * 0.0006) * 0.07 + Math.sin(elapsed * 0.0013) * 0.035;
 
       ctx.clearRect(0, 0, W, H);
 
+      // Drop fully-dead nodes so the array doesn't grow forever, and prune
+      // burnt-out particles.
+      state.nodes = state.nodes.filter(
+        (n) => !n.dying || elapsed - n.deathStart < CORE_DEATH_DUR
+      );
+      state.particles = state.particles.filter((p) => elapsed - p.born < p.life);
+
+      // Spring physics: every non-dragged, non-dying node eases back toward
+      // its helix anchor (home spring) while also pulling toward its
+      // neighbours' current positions to keep roughly their original
+      // spacing (edge spring) — this is what makes dragging one node visibly
+      // tug at whatever it's connected to.
+      const byId = new Map(state.nodes.map((n) => [n.id, n]));
+      for (const n of state.nodes) {
+        if (n.dying || n.id === state.draggedNodeId) continue;
+        let ax = -n.ox * HOME_K;
+        let ay = -n.oy * HOME_K;
+        let az = -n.oz * HOME_K;
+        for (const nid of n.neighborIds || []) {
+          const m = byId.get(nid);
+          if (!m || m.dying) continue;
+          const dx = m.tx + m.ox - (n.tx + n.ox);
+          const dy = m.ty + m.oy - (n.ty + n.oy);
+          const dz = m.tz + m.oz - (n.tz + n.oz);
+          const dist = Math.hypot(dx, dy, dz) || 1e-6;
+          const rest = n.restDist?.[nid] ?? dist;
+          const diff = ((dist - rest) / dist) * EDGE_K;
+          ax += dx * diff;
+          ay += dy * diff;
+          az += dz * diff;
+        }
+        n.ovx = (n.ovx + ax) * OFFSET_DAMPING;
+        n.ovy = (n.ovy + ay) * OFFSET_DAMPING;
+        n.ovz = (n.ovz + az) * OFFSET_DAMPING;
+        n.ox += n.ovx;
+        n.oy += n.ovy;
+        n.oz += n.ovz;
+      }
+
       const projected = [];
       for (const e of state.nodes) {
-        const t = e.spawnDelay < 0 ? 1 : Math.max(0, Math.min(1, (elapsed - e.spawnDelay) / 800));
-        const eased = reducedMotion ? 1 : 1 - (1 - t) ** 3;
-        const p = project({ x: e.x * eased, y: e.y * eased, z: e.z * eased });
-        const r = Math.max(1.2, e.size * p.scale);
-        projected.push({ e, x: p.sx, y: p.sy, r, z: p.z, alpha: eased });
+        const cur = currentTweenPosition(e, elapsed);
+        // Two layered frequencies per axis (rather than one) so each node's
+        // drift looks like independent, non-repeating motion instead of a
+        // uniform pulse — the bigger the gap between the two frequencies,
+        // the less the combined motion looks periodic over a short window.
+        const wobble = reducedMotion
+          ? { x: 0, y: 0, z: 0 }
+          : {
+              x: Math.sin(elapsed * 0.0012 + e.phase) * 11 + Math.sin(elapsed * 0.0031 + e.phase * 2.1) * 6,
+              y: Math.cos(elapsed * 0.0009 + e.phase * 1.3) * 10 + Math.cos(elapsed * 0.0026 + e.phase * 1.7) * 5,
+              z: Math.sin(elapsed * 0.0015 + e.phase * 0.7) * 11 + Math.sin(elapsed * 0.0022 + e.phase * 2.5) * 6,
+            };
+
+        const growT = e.spawnDelay == null || e.spawnDelay < 0
+          ? 1
+          : Math.max(0, Math.min(1, (elapsed - e.spawnDelay) / SPAWN_DUR));
+        const growScale = reducedMotion ? 1 : easeOutCubic(growT);
+
+        let deathScale = 1;
+        let deathAlpha = 1;
+        if (e.dying) {
+          const dt = Math.max(0, Math.min(1, (elapsed - e.deathStart) / CORE_DEATH_DUR));
+          if (dt < CORE_POP_FRACTION) {
+            deathScale = 1 + 0.5 * (dt / CORE_POP_FRACTION);
+            deathAlpha = 1;
+          } else {
+            const shrinkT = (dt - CORE_POP_FRACTION) / (1 - CORE_POP_FRACTION);
+            deathScale = 1.5 * (1 - shrinkT * shrinkT);
+            deathAlpha = Math.max(0, 1 - shrinkT * shrinkT);
+          }
+        }
+
+        const twinkle = reducedMotion
+          ? 1
+          : 1 + Math.sin(elapsed * 0.002 + e.phase * 1.6) * 0.22 + Math.sin(elapsed * 0.0045 + e.phase * 2.3) * 0.1;
+        const p = project({
+          x: (cur.x + e.ox + wobble.x) * breathe,
+          y: (cur.y + e.oy + wobble.y) * breathe,
+          z: (cur.z + e.oz + wobble.z) * breathe,
+        });
+        const r = Math.max(1.2, e.size * p.scale * growScale * deathScale * twinkle);
+        projected.push({ e, x: p.sx, y: p.sy, r, z: p.z, alpha: growScale * deathAlpha });
       }
       projected.sort((a, b) => b.z - a.z);
       state.lastProjected = projected;
 
+      // Always-on, low-opacity web to nearest neighbours — shimmering rather
+      // than static so the sphere reads as a living network even when
+      // nothing is selected or hovered. Drawn before everything else so
+      // node glow and the brighter hover/select lines sit on top of it.
+      if (!reducedMotion) {
+        const projById = new Map(projected.map((q) => [q.e.id, q]));
+        for (const p of projected) {
+          if (p.e.dying) continue;
+          for (const nid of p.e.neighborIds || []) {
+            if (nid <= p.e.id) continue; // each pair drawn once
+            const q = projById.get(nid);
+            if (!q || q.e.dying) continue;
+            const shimmer = 0.05 + 0.05 * (0.5 + 0.5 * Math.sin(elapsed * 0.0009 + p.e.phase + q.e.phase));
+            ctx.save();
+            ctx.globalAlpha = shimmer * Math.min(p.alpha, q.alpha);
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 0.8;
+            ctx.beginPath();
+            ctx.moveTo(W / 2 + p.x, H / 2 + p.y);
+            ctx.lineTo(W / 2 + q.x, H / 2 + q.y);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
       const activeId = state.hoveredId || state.selectedId;
-      const activeNode = activeId ? state.nodes.find((n) => n.id === activeId) : null;
+      const activeCandidate = activeId ? state.nodes.find((n) => n.id === activeId) : null;
+      const activeNode = activeCandidate && !activeCandidate.dying ? activeCandidate : null;
 
       const activeProjected = activeNode ? projected.find((q) => q.e === activeNode) : null;
       if (activeProjected) {
         for (const p of projected) {
-          if (p.e === activeNode || p.e.category !== activeNode.category) continue;
+          if (p.e === activeNode || p.e.category !== activeNode.category || p.e.dying) continue;
           ctx.save();
           ctx.globalAlpha = 0.22 * Math.min(activeProjected.alpha, p.alpha);
           ctx.strokeStyle = CATEGORY_COLOR[activeNode.category];
@@ -251,6 +574,7 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
       }
 
       for (const p of projected) {
+        if (p.alpha < 0.01) continue;
         const cx = W / 2 + p.x;
         const cy = H / 2 + p.y;
         const hex = CATEGORY_COLOR[p.e.category] || '#999';
@@ -284,6 +608,29 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
           ctx.arc(cx, cy, p.r + 5, 0, Math.PI * 2);
           ctx.stroke();
         }
+        ctx.restore();
+      }
+
+      // Explosion particles, drawn on top of everything else.
+      for (const pt of state.particles) {
+        pt.x += pt.vx;
+        pt.y += pt.vy;
+        pt.z += pt.vz;
+        pt.vx *= 0.96;
+        pt.vy *= 0.96;
+        pt.vz *= 0.96;
+
+        const t = (elapsed - pt.born) / pt.life;
+        const alpha = Math.max(0, 1 - t);
+        if (alpha <= 0) continue;
+        const proj = project({ x: pt.x, y: pt.y, z: pt.z });
+        const r = Math.max(0.5, pt.size * proj.scale * (1 - t * 0.4));
+        ctx.save();
+        ctx.globalAlpha = alpha * 0.9;
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(W / 2 + proj.sx, H / 2 + proj.sy, r, 0, Math.PI * 2);
+        ctx.fill();
         ctx.restore();
       }
 
