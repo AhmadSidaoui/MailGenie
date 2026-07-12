@@ -88,6 +88,33 @@
   cursor: default;
 }
 
+.view-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+  align-self: flex-start;
+}
+
+.view-tab {
+  font-size: 13px;
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.view-tab.active {
+  background: var(--accent);
+  color: #150a1f;
+  font-weight: 600;
+}
+
 .filters {
   display: flex;
   gap: 8px;
@@ -310,4 +337,68 @@
 .detail-delete:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+@media (max-width: 640px) {
+  .page {
+    padding: 12px 12px 0;
+  }
+
+  .header {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .header h1 {
+    font-size: 19px;
+  }
+
+  .header-actions {
+    gap: 8px;
+  }
+
+  .header button {
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+
+  .user-email {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .filters {
+    margin-bottom: 12px;
+  }
+
+  .filter {
+    padding: 7px 11px;
+    font-size: 12.5px;
+  }
+
+  /* The side panel becomes a bottom sheet on phones — a fixed-width panel
+     pinned to the right edge doesn't work once the viewport itself is
+     barely wider than the panel used to be. */
+  .detail-panel {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 68vh;
+    border-radius: 16px 16px 0 0;
+    border-bottom: none;
+    padding: 18px 16px calc(16px + env(safe-area-inset-bottom));
+  }
+
+  .detail-panel h2 {
+    font-size: 16px;
+  }
+
+  .auth-screen h1 {
+    font-size: 24px;
+  }
 }

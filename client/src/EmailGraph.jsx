@@ -14,7 +14,8 @@ const SPAWN_DUR = 800;
 const REFLOW_DUR = 550;
 const CORE_DEATH_DUR = 260;
 const CORE_POP_FRACTION = 0.35;
-const PARTICLES_PER_BURST = 16;
+const PARTICLES_PER_BURST = 26;
+const FLASH_DUR = 260;
 
 // Spring constants for the neighbor-connection physics — tuned for a loose,
 // elastic feel rather than physical accuracy.
@@ -76,6 +77,7 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
   const state = useRef({
     nodes: [],
     particles: [],
+    flashes: [],
     rotY: 0.4,
     rotX: -0.18,
     velY: 0.00028,
@@ -83,6 +85,9 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
     dragging: false,
     draggedNodeId: null,
     dragWorld: null,
+    activePointers: new Map(),
+    pinchStartDist: null,
+    pinchStartDistance: null,
     moved: 0,
     lastX: 0,
     lastY: 0,
@@ -107,7 +112,7 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
     for (let i = 0; i < PARTICLES_PER_BURST; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
-      const speed = 1.3 + Math.random() * 2.4;
+      const speed = 2.4 + Math.random() * 4.2;
       state.particles.push({
         x: ox,
         y: oy,
@@ -116,11 +121,12 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
         vy: Math.sin(phi) * Math.sin(theta) * speed,
         vz: Math.cos(phi) * speed,
         born: now,
-        life: 420 + Math.random() * 280,
-        size: 1.3 + Math.random() * 1.9,
+        life: 480 + Math.random() * 320,
+        size: 1.8 + Math.random() * 3,
         color: hex,
       });
     }
+    state.flashes.push({ x: ox, y: oy, z: oz, born: now, color: hex });
   }
 
   // Recomputes the helix layout whenever the (filtered) email set changes.
@@ -296,12 +302,30 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
     }
 
     function handlePointerDown(ev) {
+      canvas.setPointerCapture(ev.pointerId);
+      state.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+
+      // A second finger touching down means "pinch to zoom" — cancel
+      // whatever single-pointer drag/node-grab the first finger started and
+      // switch modes. wheel-based zoom never fires on touch devices, so this
+      // is the only way to zoom on a phone.
+      if (state.activePointers.size === 2) {
+        state.dragging = false;
+        state.draggedNodeId = null;
+        state.dragWorld = null;
+        canvas.classList.remove('dragging');
+        const pts = [...state.activePointers.values()];
+        state.pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        state.pinchStartDistance = state.targetDistance;
+        return;
+      }
+      if (state.activePointers.size > 2) return;
+
       const hit = nodeAt(ev.clientX, ev.clientY);
       state.moved = 0;
       state.lastX = ev.clientX;
       state.lastY = ev.clientY;
       canvas.classList.add('dragging');
-      canvas.setPointerCapture(ev.pointerId);
 
       if (hit) {
         // Grabbing a specific node: pause sphere auto-rotation and switch to
@@ -317,6 +341,20 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
       state.idleCruise = false;
     }
     function handlePointerMove(ev) {
+      if (state.activePointers.has(ev.pointerId)) {
+        state.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      }
+
+      if (state.activePointers.size === 2) {
+        const pts = [...state.activePointers.values()];
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (state.pinchStartDist) {
+          const ratio = state.pinchStartDist / Math.max(1, dist);
+          state.targetDistance = Math.max(260, Math.min(950, state.pinchStartDistance * ratio));
+        }
+        return;
+      }
+
       if (state.draggedNodeId) {
         const dx = ev.clientX - state.lastX;
         const dy = ev.clientY - state.lastY;
@@ -369,6 +407,13 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
       state.lastY = ev.clientY;
     }
     function handlePointerUp(ev) {
+      state.activePointers.delete(ev.pointerId);
+      if (state.activePointers.size < 2) state.pinchStartDist = null;
+      // Coming out of a pinch (or any multi-touch): don't treat the
+      // remaining finger(s) as a fresh click/drag until every finger has
+      // lifted — resuming mid-gesture reads as a jump, not a tap.
+      if (state.activePointers.size >= 1) return;
+
       if (state.draggedNodeId) {
         const id = state.draggedNodeId;
         const wasClick = state.moved < 6;
@@ -399,6 +444,7 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
     canvas.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     canvas.addEventListener('wheel', handleWheel, { passive: false });
     canvas.addEventListener('pointerleave', handleLeave);
 
@@ -446,6 +492,7 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
         (n) => !n.dying || elapsed - n.deathStart < CORE_DEATH_DUR
       );
       state.particles = state.particles.filter((p) => elapsed - p.born < p.life);
+      state.flashes = state.flashes.filter((f) => elapsed - f.born < FLASH_DUR);
 
       // Spring physics: every non-dragged, non-dying node eases back toward
       // its helix anchor (home spring) while also pulling toward its
@@ -611,6 +658,30 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
         ctx.restore();
       }
 
+      // A quick bright flash at the instant of death, drawn under the
+      // particles — the "pop" that makes the burst read instantly rather
+      // than needing a moment for the flying particles to register.
+      for (const f of state.flashes) {
+        const t = (elapsed - f.born) / FLASH_DUR;
+        const alpha = Math.max(0, 1 - t);
+        if (alpha <= 0) continue;
+        const proj = project({ x: f.x, y: f.y, z: f.z });
+        const r = (6 + t * 34) * proj.scale;
+        const cx = W / 2 + proj.sx;
+        const cy = H / 2 + proj.sy;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+        grad.addColorStop(0, '#ffffffee');
+        grad.addColorStop(0.35, `${f.color}bb`);
+        grad.addColorStop(1, `${f.color}00`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
       // Explosion particles, drawn on top of everything else.
       for (const pt of state.particles) {
         pt.x += pt.vx;
@@ -644,6 +715,7 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
       canvas.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
       canvas.removeEventListener('wheel', handleWheel);
       canvas.removeEventListener('pointerleave', handleLeave);
     };

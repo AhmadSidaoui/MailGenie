@@ -144,3 +144,13 @@ export async function getTodaysClassified(userId) {
   );
   return rows;
 }
+
+// Every classified email this user has ever had stored, most recent first —
+// capped so the sphere (and the query) stay reasonable as history grows.
+export async function getAllClassified(userId, { limit = 400 } = {}) {
+  const { rows } = await pool.query(
+    'SELECT * FROM classified_emails WHERE user_id = $1 ORDER BY email_date DESC LIMIT $2',
+    [userId, limit]
+  );
+  return rows;
+}

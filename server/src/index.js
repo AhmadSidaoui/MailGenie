@@ -13,6 +13,7 @@ import {
   insertClassified,
   deleteById,
   getTodaysClassified,
+  getAllClassified,
 } from './db.js';
 import { authRouter, requireAuth } from './authRoutes.js';
 
@@ -71,6 +72,19 @@ function rowToEmail(row) {
 app.get('/api/emails/cached', requireAuth, async (req, res) => {
   try {
     const rows = await getTodaysClassified(req.user.id);
+    const emails = rows.map(rowToEmail);
+    res.json({ count: emails.length, emails });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// All-time history for this user, DB-only (no Gmail/Gemini calls) — capped
+// so the sphere and the query both stay reasonable as history grows.
+app.get('/api/emails/history', requireAuth, async (req, res) => {
+  try {
+    const rows = await getAllClassified(req.user.id, { limit: 400 });
     const emails = rows.map(rowToEmail);
     res.json({ count: emails.length, emails });
   } catch (err) {

@@ -67,6 +67,7 @@ export default function App() {
 }
 
 function Dashboard({ userEmail, onLogout }) {
+  const [view, setView] = useState('today'); // 'today' | 'history'
   const [emails, setEmails] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -105,22 +106,42 @@ function Dashboard({ userEmail, onLogout }) {
     }
   }, []);
 
-  useEffect(() => {
-    loadCached().then(load);
-  }, [loadCached, load]);
+  // Every classified email ever stored for this account — DB-only, no Gmail
+  // or Gemini calls, so it's fast even though it can cover many days.
+  const loadHistory = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/emails/history');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Request failed');
+      setEmails(data.emails);
+      setSelected(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  // Optimistic delete: the node vanishes from the graph the instant it's
-  // confirmed, before the network round-trip even starts. The DELETE call
-  // (and the optional Gmail Trash call inside it) runs in the background;
-  // it's only rolled back — node restored, error shown — if that call
-  // actually fails, which should be rare.
+  useEffect(() => {
+    setSelected(null);
+    if (view === 'today') {
+      loadCached().then(load);
+    } else {
+      loadHistory();
+    }
+  }, [view, loadCached, load, loadHistory]);
+
+  const refresh = view === 'today' ? load : loadHistory;
+
+  // Optimistic delete: the node vanishes from the graph the instant you
+  // click, before the network round-trip even starts — no confirmation
+  // dialog. The DELETE call (and the optional Gmail Trash call inside it)
+  // runs in the background; it's only rolled back — node restored, error
+  // shown — if that call actually fails, which should be rare.
   const handleDelete = useCallback(() => {
     if (!selected) return;
-    const confirmMsg = deleteFromGmail
-      ? 'Remove this email from the board and move it to Gmail Trash? You can still restore it from Trash within 30 days.'
-      : 'Remove this email from the board? It will stay in your Gmail inbox and may reappear on the next refresh.';
-    if (!window.confirm(confirmMsg)) return;
-
     const target = selected;
     setEmails((prev) => prev.filter((e) => e.id !== target.id));
     setSelected(null);
@@ -149,18 +170,35 @@ function Dashboard({ userEmail, onLogout }) {
       <header className="header">
         <div>
           <h1>Gmail Job Analyzer</h1>
-          {loading && emails.length > 0 && <p className="sync-note">Syncing latest emails…</p>}
+          {loading && view === 'today' && emails.length > 0 && (
+            <p className="sync-note">Syncing latest emails…</p>
+          )}
         </div>
         <div className="header-actions">
           <span className="user-email">{userEmail}</span>
-          <button onClick={load} disabled={loading}>
-            {loading ? 'Refreshing…' : 'Refresh'}
+          <button onClick={refresh} disabled={loading}>
+            {loading ? 'Loading…' : 'Refresh'}
           </button>
           <button className="logout-button" onClick={onLogout}>
             Sign out
           </button>
         </div>
       </header>
+
+      <div className="view-toggle">
+        <button
+          className={view === 'today' ? 'view-tab active' : 'view-tab'}
+          onClick={() => setView('today')}
+        >
+          Today
+        </button>
+        <button
+          className={view === 'history' ? 'view-tab active' : 'view-tab'}
+          onClick={() => setView('history')}
+        >
+          History
+        </button>
+      </div>
 
       <div className="filters">
         {FILTER_KEYS.map((key) => (
@@ -181,9 +219,13 @@ function Dashboard({ userEmail, onLogout }) {
       </div>
 
       {error && <div className="error">Error: {error}</div>}
-      {loading && emails.length === 0 && <div className="loading">Loading today's emails…</div>}
+      {loading && emails.length === 0 && (
+        <div className="loading">{view === 'today' ? "Loading today's emails…" : 'Loading history…'}</div>
+      )}
       {!loading && !error && emails.length === 0 && (
-        <div className="empty">No emails found for today.</div>
+        <div className="empty">
+          {view === 'today' ? 'No emails found for today.' : 'No history yet — classified emails will show up here over time.'}
+        </div>
       )}
 
       {visible.length > 0 && (
