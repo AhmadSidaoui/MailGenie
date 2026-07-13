@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { generateAuthUrl, exchangeCodeForTokens, getGoogleProfile, getClientForUser } from './auth.js';
+import { generateAuthUrl, exchangeCodeForTokens, getGoogleProfile, getClientForUser, SCOPES } from './auth.js';
 import { upsertUser, getUserById } from './db.js';
 
 export const authRouter = express.Router();
@@ -24,6 +24,20 @@ authRouter.get('/google/callback', async (req, res) => {
 
   try {
     const tokens = await exchangeCodeForTokens(code);
+
+    // Google can grant a *subset* of the requested scopes (e.g. a Workspace
+    // admin blocking third-party Gmail access, or the consent screen letting
+    // the user deny just the Gmail permission) without treating that as an
+    // error — the exchange still succeeds, just with a token that can't
+    // actually call the Gmail API. Catch that here rather than silently
+    // creating a session that will fail the moment it tries to fetch mail.
+    const grantedScopes = (tokens.scope || '').split(' ');
+    const missingScopes = SCOPES.filter((s) => !grantedScopes.includes(s));
+    if (missingScopes.length > 0) {
+      console.error('OAuth granted incomplete scopes, missing:', missingScopes);
+      return res.redirect('/?auth_error=' + encodeURIComponent('missing_scopes'));
+    }
+
     const profile = await getGoogleProfile(tokens.access_token);
     const user = await upsertUser({
       googleId: profile.googleId,

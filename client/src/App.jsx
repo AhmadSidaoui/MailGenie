@@ -3,7 +3,7 @@ import EmailGraph, { CATEGORY_COLOR } from './EmailGraph';
 import GraphErrorBoundary from './GraphErrorBoundary';
 import './App.css';
 
-const FILTER_KEYS = ['ALL', 'REJECTION', 'REPLY', 'NOT_JOB_RELATED', 'UNKNOWN'];
+const FILTER_KEYS = ['ALL', 'REJECTION', 'INTERVIEW', 'RECEIVED', 'NOT_JOB_RELATED', 'UNKNOWN'];
 
 function formatDate(dateStr) {
   const d = new Date(dateStr);
@@ -29,7 +29,12 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const err = params.get('auth_error');
     if (err) {
-      setAuthError(err === 'sign_in_failed' ? 'Sign-in failed. Please try again.' : err);
+      const messages = {
+        sign_in_failed: 'Sign-in failed. Please try again.',
+        missing_scopes:
+          "Google didn't grant Gmail access, so sign-in can't continue. When you sign in again, make sure to approve every permission requested — including \"Read, compose, and send email\" — rather than declining any of them. If you're using a work or school Google account, its admin may be blocking third-party Gmail access entirely; try a personal Google account instead.",
+      };
+      setAuthError(messages[err] || err);
       window.history.replaceState({}, '', window.location.pathname);
     }
 

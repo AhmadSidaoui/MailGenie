@@ -2,12 +2,13 @@ import { useEffect, useRef } from 'react';
 
 export const CATEGORY_COLOR = {
   REJECTION: '#ef4444',
-  REPLY: '#22c55e',
+  INTERVIEW: '#22c55e',
+  RECEIVED: '#eab308',
   NOT_JOB_RELATED: '#64748b',
   UNKNOWN: '#f59e0b',
 };
 
-const CATEGORY_ORDER = ['REJECTION', 'REPLY', 'NOT_JOB_RELATED', 'UNKNOWN'];
+const CATEGORY_ORDER = ['REJECTION', 'INTERVIEW', 'RECEIVED', 'NOT_JOB_RELATED', 'UNKNOWN'];
 const RADIUS = 170;
 const TURNS = 8;
 const SPAWN_DUR = 800;

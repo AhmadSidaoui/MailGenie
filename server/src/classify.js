@@ -5,7 +5,8 @@ const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
 export const CATEGORIES = {
   REJECTION: 'Rejection',
-  REPLY: 'Reply (not rejection)',
+  INTERVIEW: 'Interview / acceptance',
+  RECEIVED: 'Application received',
   NOT_JOB_RELATED: 'Not job related',
 };
 
@@ -27,10 +28,11 @@ const responseSchema = {
 const SYSTEM_INSTRUCTION = `You classify emails from a person's inbox into exactly one category:
 
 - REJECTION: The email is from a company/recruiter/ATS informing the candidate their job application was rejected, they were not selected, or the position was filled by someone else.
-- REPLY: The email is related to a job application the person made (e.g. LinkedIn, Indeed, a company career site, a recruiter, an ATS like Greenhouse/Lever/Workday) but is NOT a rejection — e.g. application received confirmation, interview invite, assessment/test request, offer, request for more info, recruiter outreach about a role.
+- INTERVIEW: The email is related to a job application the person made and signals active forward progress — an interview invitation, an assessment/test request, a job offer, an acceptance, a request for more info, or a recruiter reaching out about a specific role.
+- RECEIVED: The email is a plain automated acknowledgement that a job application was received or submitted (e.g. "we've received your application", "thank you for applying", a registration/profile-created confirmation) with no further signal of interview, offer, or rejection.
 - NOT_JOB_RELATED: The email has nothing to do with a job application (newsletters, personal emails, promotions, receipts, generic LinkedIn network notifications not tied to an application, etc.)
 
-Read the sender, subject, and body snippet, then pick the single best category.`;
+Read the sender, subject, and body snippet, then pick the single best category. If a job-application email doesn't clearly fit REJECTION, prefer INTERVIEW over RECEIVED whenever there's any sign of forward progress or human interest — reserve RECEIVED for purely robotic "we got your application" acknowledgements.`;
 
 function buildPrompt(email) {
   return `From: ${email.from}
