@@ -109,7 +109,7 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
     const ox = cur.x + (n.ox || 0);
     const oy = cur.y + (n.oy || 0);
     const oz = cur.z + (n.oz || 0);
-    const hex = CATEGORY_COLOR[n.category] || '#999';
+    const hex = CATEGORY_COLOR[n.category] || '#999999';
     for (let i = 0; i < PARTICLES_PER_BURST; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
@@ -625,7 +625,7 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
         if (p.alpha < 0.01) continue;
         const cx = W / 2 + p.x;
         const cy = H / 2 + p.y;
-        const hex = CATEGORY_COLOR[p.e.category] || '#999';
+        const hex = CATEGORY_COLOR[p.e.category] || '#999999';
         const isActive = p.e.id === activeId;
         const isSibling = activeNode && p.e.category === activeNode.category;
         const dimmed = activeNode && !isSibling;
