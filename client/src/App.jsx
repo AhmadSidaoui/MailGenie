@@ -1,5 +1,5 @@
-import { useEffect, useState, useCallback } from 'react';
-import EmailGraph, { CATEGORY_COLOR } from './EmailGraph';
+import { useEffect, useState, useCallback, useMemo } from 'react';
+import EmailGraph, { CATEGORY_COLOR, CATEGORY_ORDER } from './EmailGraph';
 import GraphErrorBoundary from './GraphErrorBoundary';
 import './App.css';
 
@@ -141,18 +141,16 @@ function Dashboard({ userEmail, onLogout }) {
   const refresh = view === 'today' ? load : loadHistory;
 
   // Optimistic delete: the node vanishes from the graph the instant you
-  // click, before the network round-trip even starts — no confirmation
-  // dialog. The DELETE call (and the optional Gmail Trash call inside it)
-  // runs in the background; it's only rolled back — node restored, error
-  // shown — if that call actually fails, which should be rare.
-  const handleDelete = useCallback(() => {
-    if (!selected) return;
-    const target = selected;
+  // click/press a key, before the network round-trip even starts — no
+  // confirmation dialog. The DELETE call (and the optional Gmail Trash call
+  // inside it) runs in the background; it's only rolled back — node
+  // restored, error shown — if that call actually fails, which should be rare.
+  const deleteNode = useCallback((target, withGmailTrash) => {
+    if (!target) return;
     setEmails((prev) => prev.filter((e) => e.id !== target.id));
-    setSelected(null);
-    setDeleteFromGmail(false);
+    setSelected((prev) => (prev?.id === target.id ? null : prev));
 
-    fetch(`/api/emails/${target.id}?fromGmail=${deleteFromGmail}`, { method: 'DELETE' })
+    fetch(`/api/emails/${target.id}?fromGmail=${withGmailTrash}`, { method: 'DELETE' })
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Delete failed');
@@ -161,7 +159,12 @@ function Dashboard({ userEmail, onLogout }) {
         setEmails((prev) => (prev.some((e) => e.id === target.id) ? prev : [...prev, target]));
         window.alert(`Couldn't delete "${target.subject}": ${err.message}. It's been restored.`);
       });
-  }, [selected, deleteFromGmail]);
+  }, []);
+
+  const handleDelete = useCallback(() => {
+    deleteNode(selected, deleteFromGmail);
+    setDeleteFromGmail(false);
+  }, [selected, deleteFromGmail, deleteNode]);
 
   const counts = emails.reduce((acc, e) => {
     acc[e.category] = (acc[e.category] || 0) + 1;
@@ -169,6 +172,51 @@ function Dashboard({ userEmail, onLogout }) {
   }, {});
 
   const visible = filter === 'ALL' ? emails : emails.filter((e) => e.category === filter);
+
+  // Same ordering the helix itself lays nodes out in (grouped by category),
+  // so Left/Right walk to the visually closest node — through the rest of
+  // the current category first, then spilling into the next one.
+  const sortedVisible = useMemo(
+    () => [...visible].sort((a, b) => CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category)),
+    [visible]
+  );
+
+  // Keyboard: Left/Right step through sortedVisible; Enter deletes the
+  // selected email from the board only (kept in Gmail); Ctrl/Cmd+Enter also
+  // moves it to Gmail Trash. Both delete shortcuts are fixed regardless of
+  // the detail panel's "Also move to Gmail Trash" checkbox — the checkbox
+  // only governs the on-screen button.
+  useEffect(() => {
+    function handleKeyDown(e) {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        if (sortedVisible.length === 0) return;
+        e.preventDefault();
+        setSelected((prev) => {
+          if (!prev) {
+            return e.key === 'ArrowRight' ? sortedVisible[0] : sortedVisible[sortedVisible.length - 1];
+          }
+          const idx = sortedVisible.findIndex((em) => em.id === prev.id);
+          if (idx === -1) return sortedVisible[0];
+          const nextIdx =
+            e.key === 'ArrowRight' ? Math.min(idx + 1, sortedVisible.length - 1) : Math.max(idx - 1, 0);
+          return sortedVisible[nextIdx];
+        });
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        if (!selected) return;
+        e.preventDefault();
+        deleteNode(selected, e.ctrlKey || e.metaKey);
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [sortedVisible, selected, deleteNode]);
 
   return (
     <div className="page">
