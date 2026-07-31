@@ -1,9 +1,21 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import EmailGraph, { CATEGORY_COLOR, CATEGORY_ORDER } from './EmailGraph';
 import GraphErrorBoundary from './GraphErrorBoundary';
+import {
+  DEMO,
+  fetchCached,
+  fetchToday,
+  fetchDateRange,
+  fetchForDate,
+  fetchAllHistory,
+  deleteEmail,
+  localDateStr,
+} from './api';
 import './App.css';
 
 const FILTER_KEYS = ['ALL', 'REJECTION', 'INTERVIEW', 'RECEIVED', 'NOT_JOB_RELATED', 'UNKNOWN'];
+const DEMO_EMAIL_ADDRESS = 'demo@example.com';
+const ALL_KEY = 'all'; // cache key for the "everything at once" history mode
 
 function formatDate(dateStr) {
   const d = new Date(dateStr);
@@ -16,16 +28,34 @@ function formatDate(dateStr) {
   });
 }
 
+function formatDateLabel(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(`${dateStr}T00:00:00`);
+  return d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+}
+
+function addDays(dateStr, delta) {
+  const d = new Date(`${dateStr}T00:00:00`);
+  d.setDate(d.getDate() + delta);
+  return localDateStr(d);
+}
+
+function yesterdayStr() {
+  return addDays(localDateStr(new Date()), -1);
+}
+
 function stripEmailBrackets(from) {
   return from.replace(/<[^>]+>/g, '').trim() || from;
 }
 
 export default function App() {
-  const [authChecked, setAuthChecked] = useState(false);
-  const [userEmail, setUserEmail] = useState(null);
+  const [authChecked, setAuthChecked] = useState(DEMO);
+  const [userEmail, setUserEmail] = useState(DEMO ? DEMO_EMAIL_ADDRESS : null);
   const [authError, setAuthError] = useState(null);
 
   useEffect(() => {
+    if (DEMO) return;
+
     const params = new URLSearchParams(window.location.search);
     const err = params.get('auth_error');
     if (err) {
@@ -65,6 +95,10 @@ export default function App() {
     <Dashboard
       userEmail={userEmail}
       onLogout={() => {
+        if (DEMO) {
+          window.location.reload();
+          return;
+        }
         fetch('/auth/logout', { method: 'POST' }).finally(() => setUserEmail(null));
       }}
     />
@@ -73,6 +107,7 @@ export default function App() {
 
 function Dashboard({ userEmail, onLogout }) {
   const [view, setView] = useState('today'); // 'today' | 'history'
+  const [historyMode, setHistoryMode] = useState('day'); // 'day' | 'all'
   const [emails, setEmails] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -80,13 +115,25 @@ function Dashboard({ userEmail, onLogout }) {
   const [selected, setSelected] = useState(null);
   const [deleteFromGmail, setDeleteFromGmail] = useState(false);
 
+  // History is a day-by-day browser, bounded by [dateRange.earliest, yesterday]
+  // — "today" always stays on the live Today tab, never shown here — plus an
+  // "all at once" mode for anyone who'd rather see everything in one sphere.
+  const [historyDate, setHistoryDate] = useState(null);
+  const [dateRange, setDateRange] = useState(null);
+
+  // Every day (or the 'all' bucket) already fetched this session, keyed by
+  // date string ('all' for the everything-mode) — a repeat visit to a day
+  // is instant, no network round-trip. Cleared implicitly on page reload;
+  // kept in sync with deletes below so a removed email can't resurface from
+  // a stale cache entry.
+  const cache = useRef(new Map());
+
   // Fast, DB-only paint: shows whatever's already classified immediately,
   // so there's something to look at and click on the moment the page opens.
   const loadCached = useCallback(async () => {
     try {
-      const res = await fetch('/api/emails/cached');
-      const data = await res.json();
-      if (res.ok && data.emails.length > 0) setEmails(data.emails);
+      const data = await fetchCached();
+      if (data.emails.length > 0) setEmails(data.emails);
     } catch {
       // Silent — the full load() below will surface any real connectivity error.
     }
@@ -99,9 +146,7 @@ function Dashboard({ userEmail, onLogout }) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/emails/today');
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Request failed');
+      const data = await fetchToday();
       setEmails(data.emails);
       setSelected((prev) => (prev ? data.emails.find((e) => e.id === prev.id) || null : null));
     } catch (err) {
@@ -111,15 +156,20 @@ function Dashboard({ userEmail, onLogout }) {
     }
   }, []);
 
-  // Every classified email ever stored for this account — DB-only, no Gmail
-  // or Gemini calls, so it's fast even though it can cover many days.
-  const loadHistory = useCallback(async () => {
+  // Shared cache-first loader for anything History-related (one day, or
+  // everything). `force` bypasses the cache — used by the Refresh button.
+  const loadCacheKey = useCallback(async (key, fetcher, { force = false } = {}) => {
+    if (!force && cache.current.has(key)) {
+      setEmails(cache.current.get(key));
+      setSelected(null);
+      setError(null);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/emails/history');
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Request failed');
+      const data = await fetcher();
+      cache.current.set(key, data.emails);
       setEmails(data.emails);
       setSelected(null);
     } catch (err) {
@@ -129,36 +179,110 @@ function Dashboard({ userEmail, onLogout }) {
     }
   }, []);
 
+  const loadForDate = useCallback(
+    (dateStr, opts) => loadCacheKey(dateStr, () => fetchForDate(dateStr), opts),
+    [loadCacheKey]
+  );
+  const loadAllHistory = useCallback((opts) => loadCacheKey(ALL_KEY, fetchAllHistory, opts), [loadCacheKey]);
+
+  // Entering History in "day" mode: find how far back it can go, then
+  // default to yesterday (or the earliest available day, if even that's
+  // more recent than yesterday) and load that day.
+  const enterHistoryDay = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const range = await fetchDateRange();
+      setDateRange(range);
+      if (!range.earliest) {
+        setHistoryDate(null);
+        setEmails([]);
+        setLoading(false);
+        return;
+      }
+      const yest = yesterdayStr();
+      const defaultDate = range.earliest > yest ? range.earliest : yest;
+      setHistoryDate(defaultDate);
+      await loadForDate(defaultDate);
+    } catch (err) {
+      setError(err.message);
+      setLoading(false);
+    }
+  }, [loadForDate]);
+
   useEffect(() => {
     setSelected(null);
     if (view === 'today') {
       loadCached().then(load);
+    } else if (historyMode === 'all') {
+      loadAllHistory();
+    } else if (historyDate) {
+      loadForDate(historyDate);
     } else {
-      loadHistory();
+      enterHistoryDay();
     }
-  }, [view, loadCached, load, loadHistory]);
+    // historyDate is intentionally excluded — switching modes/views shouldn't
+    // re-trigger just because a prior day-navigation already changed it;
+    // stepDate/jumpToDate load explicitly themselves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, historyMode, loadCached, load, loadAllHistory, enterHistoryDay]);
 
-  const refresh = view === 'today' ? load : loadHistory;
+  const canGoBack = Boolean(dateRange?.earliest && historyDate && historyDate > dateRange.earliest);
+  const canGoForward = Boolean(historyDate && historyDate < yesterdayStr());
+
+  const stepDate = useCallback(
+    (delta) => {
+      if (!historyDate) return;
+      const next = addDays(historyDate, delta);
+      setHistoryDate(next);
+      loadForDate(next);
+    },
+    [historyDate, loadForDate]
+  );
+
+  const jumpToDate = useCallback(
+    (dateStr) => {
+      if (!dateStr) return;
+      setHistoryDate(dateStr);
+      loadForDate(dateStr);
+    },
+    [loadForDate]
+  );
+
+  const refresh = useCallback(() => {
+    if (view === 'today') return load();
+    if (historyMode === 'all') return loadAllHistory({ force: true });
+    if (historyDate) return loadForDate(historyDate, { force: true });
+    return enterHistoryDay();
+  }, [view, historyMode, historyDate, load, loadAllHistory, loadForDate, enterHistoryDay]);
 
   // Optimistic delete: the node vanishes from the graph the instant you
   // click/press a key, before the network round-trip even starts — no
   // confirmation dialog. The DELETE call (and the optional Gmail Trash call
   // inside it) runs in the background; it's only rolled back — node
   // restored, error shown — if that call actually fails, which should be rare.
+  // Every cache bucket the email could appear in (its own day, and/or the
+  // "all" bucket) is kept in sync too, so navigating away and back can't
+  // resurrect something already deleted.
   const deleteNode = useCallback((target, withGmailTrash) => {
     if (!target) return;
+    const dateKey = localDateStr(target.date);
+
     setEmails((prev) => prev.filter((e) => e.id !== target.id));
     setSelected((prev) => (prev?.id === target.id ? null : prev));
+    for (const key of [dateKey, ALL_KEY]) {
+      const list = cache.current.get(key);
+      if (list) cache.current.set(key, list.filter((e) => e.id !== target.id));
+    }
 
-    fetch(`/api/emails/${target.id}?fromGmail=${withGmailTrash}`, { method: 'DELETE' })
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Delete failed');
-      })
-      .catch((err) => {
-        setEmails((prev) => (prev.some((e) => e.id === target.id) ? prev : [...prev, target]));
-        window.alert(`Couldn't delete "${target.subject}": ${err.message}. It's been restored.`);
-      });
+    deleteEmail(target.id, withGmailTrash).catch((err) => {
+      setEmails((prev) => (prev.some((e) => e.id === target.id) ? prev : [...prev, target]));
+      for (const key of [dateKey, ALL_KEY]) {
+        const list = cache.current.get(key);
+        if (list && !list.some((e) => e.id === target.id)) cache.current.set(key, [...list, target]);
+      }
+      window.alert(`Couldn't delete "${target.subject}": ${err.message}. It's been restored.`);
+    });
   }, []);
 
   const handleDelete = useCallback(() => {
@@ -220,6 +344,14 @@ function Dashboard({ userEmail, onLogout }) {
 
   return (
     <div className="page">
+      {DEMO && (
+        <div className="demo-banner">
+          Demo mode — sample data, not a real inbox.{' '}
+          <a href="https://github.com/AhmadSidaoui/MailGenie" target="_blank" rel="noreferrer">
+            View source ↗
+          </a>
+        </div>
+      )}
       <header className="header">
         <div>
           <h1>Gmail Job Analyzer</h1>
@@ -253,6 +385,46 @@ function Dashboard({ userEmail, onLogout }) {
         </button>
       </div>
 
+      {view === 'history' && (
+        <div className="history-controls">
+          <div className="view-toggle view-toggle-sub">
+            <button
+              className={historyMode === 'day' ? 'view-tab active' : 'view-tab'}
+              onClick={() => setHistoryMode('day')}
+            >
+              By day
+            </button>
+            <button
+              className={historyMode === 'all' ? 'view-tab active' : 'view-tab'}
+              onClick={() => setHistoryMode('all')}
+            >
+              All history
+            </button>
+          </div>
+
+          {historyMode === 'day' && dateRange?.earliest && (
+            <div className="date-nav">
+              <button onClick={() => stepDate(-1)} disabled={!canGoBack || loading}>
+                ← Previous day
+              </button>
+              <div className="date-nav-current">
+                <input
+                  type="date"
+                  value={historyDate || ''}
+                  min={dateRange.earliest}
+                  max={yesterdayStr()}
+                  onChange={(e) => jumpToDate(e.target.value)}
+                />
+                <span className="date-nav-label">{formatDateLabel(historyDate)}</span>
+              </div>
+              <button onClick={() => stepDate(1)} disabled={!canGoForward || loading}>
+                Next day →
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="filters">
         {FILTER_KEYS.map((key) => (
           <button
@@ -273,18 +445,30 @@ function Dashboard({ userEmail, onLogout }) {
 
       {error && <div className="error">Error: {error}</div>}
       {loading && emails.length === 0 && (
-        <div className="loading">{view === 'today' ? "Loading today's emails…" : 'Loading history…'}</div>
+        <p className="sync-note loading-label">
+          {view === 'today'
+            ? "Loading today's emails…"
+            : historyMode === 'all'
+              ? 'Loading everything…'
+              : 'Loading…'}
+        </p>
       )}
       {!loading && !error && emails.length === 0 && (
         <div className="empty">
-          {view === 'today' ? 'No emails found for today.' : 'No history yet — classified emails will show up here over time.'}
+          {view === 'today'
+            ? 'No emails found for today.'
+            : historyMode === 'all'
+              ? 'No history yet — classified emails will show up here over time.'
+              : dateRange?.earliest
+                ? `No emails found on ${formatDateLabel(historyDate)}.`
+                : 'No history yet — classified emails will show up here over time.'}
         </div>
       )}
 
-      {visible.length > 0 && (
+      {(loading || visible.length > 0) && (
         <div className="graph-wrap">
           <GraphErrorBoundary>
-            <EmailGraph emails={visible} selectedId={selected?.id} onSelect={setSelected} />
+            <EmailGraph emails={visible} loading={loading} selectedId={selected?.id} onSelect={setSelected} />
           </GraphErrorBoundary>
 
           {selected && (
@@ -304,14 +488,20 @@ function Dashboard({ userEmail, onLogout }) {
               </div>
               <p className="detail-reason">{selected.reason}</p>
               <p className="detail-snippet">{selected.snippet}</p>
-              <a
-                className="detail-link"
-                href={`https://mail.google.com/mail/u/0/#all/${selected.threadId}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open in Gmail ↗
-              </a>
+              {DEMO ? (
+                <span className="detail-link detail-link-disabled" title="Not a real inbox in demo mode">
+                  Open in Gmail ↗
+                </span>
+              ) : (
+                <a
+                  className="detail-link"
+                  href={`https://mail.google.com/mail/u/0/#all/${selected.threadId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open in Gmail ↗
+                </a>
+              )}
 
               <div className="detail-danger">
                 <label className="delete-checkbox">

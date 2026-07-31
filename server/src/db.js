@@ -145,8 +145,37 @@ export async function getTodaysClassified(userId) {
   return rows;
 }
 
+// Classified emails for one specific calendar day (server-local time, same
+// convention as getTodaysClassified) — powers the History day-by-day browser.
+export async function getClassifiedForDate(userId, dateStr) {
+  const start = new Date(`${dateStr}T00:00:00`);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+
+  const { rows } = await pool.query(
+    'SELECT * FROM classified_emails WHERE user_id = $1 AND email_date >= $2 AND email_date < $3 ORDER BY email_date DESC',
+    [userId, start, end]
+  );
+  return rows;
+}
+
+// The earliest and most recent dates this user has any classified email for
+// — lets the frontend bound how far back the History day-navigator can go.
+export async function getClassifiedDateRange(userId) {
+  const { rows } = await pool.query(
+    'SELECT MIN(email_date) AS earliest, MAX(email_date) AS latest FROM classified_emails WHERE user_id = $1',
+    [userId]
+  );
+  const { earliest, latest } = rows[0];
+  return {
+    earliest: earliest ? earliest.toISOString().slice(0, 10) : null,
+    latest: latest ? latest.toISOString().slice(0, 10) : null,
+  };
+}
+
 // Every classified email this user has ever had stored, most recent first —
 // capped so the sphere (and the query) stay reasonable as history grows.
+// Sits alongside the day-by-day browser as an explicit "view everything" mode.
 export async function getAllClassified(userId, { limit = 400 } = {}) {
   const { rows } = await pool.query(
     'SELECT * FROM classified_emails WHERE user_id = $1 ORDER BY email_date DESC LIMIT $2',

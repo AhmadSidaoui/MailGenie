@@ -24,6 +24,15 @@ const HOME_K = 0.018;
 const EDGE_K = 0.1;
 const OFFSET_DAMPING = 0.8;
 
+// While `loading` is true, an extra spin velocity eases in on top of the
+// normal idle rotation, added by `SPIN_EASE` of the remaining gap each
+// frame — the whole sphere visibly winds up to a fast spin around its axis.
+// It eases back out the same way once loading ends, right as the real
+// add/remove diffing below explodes the outgoing nodes and spawns the new
+// ones, so "spin fast" and "explode into the new helix" read as one motion.
+const SPIN_TARGET_VEL = 0.36;
+const SPIN_EASE = 0.025;
+
 function easeOutCubic(t) {
   return 1 - (1 - t) ** 3;
 }
@@ -67,7 +76,7 @@ function currentTweenPosition(n, elapsed) {
   };
 }
 
-export default function EmailGraph({ emails, selectedId, onSelect }) {
+export default function EmailGraph({ emails, loading, selectedId, onSelect }) {
   const containerRef = useRef();
   const canvasRef = useRef();
   const tooltipRef = useRef();
@@ -83,6 +92,8 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
     rotX: -0.18,
     velY: 0.00028,
     velX: 0,
+    spinBoost: 0,
+    loading: false,
     dragging: false,
     draggedNodeId: null,
     dragWorld: null,
@@ -223,6 +234,13 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
   useEffect(() => {
     state.selectedId = selectedId;
   }, [selectedId]);
+
+  // Same pattern for `loading`: the render loop reads state.loading (always
+  // current) each frame to ease the spin-boost in/out, rather than closing
+  // over the prop.
+  useEffect(() => {
+    state.loading = loading;
+  }, [loading]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -470,7 +488,15 @@ export default function EmailGraph({ emails, selectedId, onSelect }) {
         } else if (!state.idleCruise) {
           state.velY *= 0.985;
         }
-        state.rotY += state.velY;
+
+        // While data is loading, an extra spin velocity eases in on top of
+        // the idle rotation so the whole helix visibly winds up to a fast
+        // spin around its axis; it eases back out once loading ends, right
+        // as the nodes below start exploding/spawning into the new data.
+        const spinTarget = state.loading && !reducedMotion ? SPIN_TARGET_VEL : 0;
+        state.spinBoost += (spinTarget - state.spinBoost) * SPIN_EASE;
+
+        state.rotY += state.velY + state.spinBoost;
       }
 
       // A secondary nod/roll layered on top of the drag-controlled tilt,

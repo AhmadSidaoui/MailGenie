@@ -13,6 +13,8 @@ import {
   insertClassified,
   deleteById,
   getTodaysClassified,
+  getClassifiedForDate,
+  getClassifiedDateRange,
   getAllClassified,
 } from './db.js';
 import { authRouter, requireAuth } from './authRoutes.js';
@@ -80,9 +82,40 @@ app.get('/api/emails/cached', requireAuth, async (req, res) => {
   }
 });
 
-// All-time history for this user, DB-only (no Gmail/Gemini calls) — capped
-// so the sphere and the query both stay reasonable as history grows.
-app.get('/api/emails/history', requireAuth, async (req, res) => {
+// Bounds for the History day-navigator — how far back it can go, and the
+// most recent day it has any data for.
+app.get('/api/emails/date-range', requireAuth, async (req, res) => {
+  try {
+    const range = await getClassifiedDateRange(req.user.id);
+    res.json(range);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// One specific day's classified emails, DB-only (no Gmail/Gemini calls) —
+// this is what "History" now browses, one day at a time.
+app.get('/api/emails/by-date', requireAuth, async (req, res) => {
+  try {
+    const { date } = req.query;
+    if (!DATE_RE.test(date || '')) {
+      return res.status(400).json({ error: 'date must be in YYYY-MM-DD format' });
+    }
+    const rows = await getClassifiedForDate(req.user.id, date);
+    const emails = rows.map(rowToEmail);
+    res.json({ count: emails.length, emails, date });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Everything at once, DB-only, capped — an alternative to the day-by-day
+// browser for anyone who'd rather see the whole picture in one sphere.
+app.get('/api/emails/all', requireAuth, async (req, res) => {
   try {
     const rows = await getAllClassified(req.user.id, { limit: 400 });
     const emails = rows.map(rowToEmail);
