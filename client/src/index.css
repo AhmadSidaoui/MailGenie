@@ -24,6 +24,29 @@ html,
 body {
   margin: 0;
   height: 100%;
+  overscroll-behavior: none;
+}
+
+body {
+  /* Killing rubber-band bounce (above) stops the whole page sliding; this
+     stops iOS still intercepting the drag as a scroll gesture underneath
+     the canvas's own pointer handling. */
+  overflow: hidden;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* ...but the detail panel's actual email text is content the user may want
+   to select and copy — a native app wouldn't make that impossible either,
+   so it opts back in over the blanket lockdown above. */
+.detail-panel h2,
+.detail-meta,
+.detail-reason,
+.detail-snippet {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 #root {
@@ -32,6 +55,12 @@ body {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
+  /* Standalone launch uses apple-mobile-web-app-status-bar-style:
+     black-translucent, which draws the app under the status bar instead of
+     leaving a blank white bar above it — these insets keep real content
+     (not just background) clear of the status bar and home-indicator area. */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
 h1 {

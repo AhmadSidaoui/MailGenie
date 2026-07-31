@@ -316,6 +316,7 @@
   width: 300px;
   max-height: calc(100% - 32px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: rgba(16, 16, 24, 0.92);
   backdrop-filter: blur(6px);
   border: 1px solid var(--border);
