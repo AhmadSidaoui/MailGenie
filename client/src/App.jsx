@@ -305,7 +305,8 @@ function Dashboard({ userEmail, onLogout }) {
     [visible]
   );
 
-  // Keyboard: Left/Right step through sortedVisible; Enter deletes the
+  // Keyboard: Left/Right step through sortedVisible; Up/Down step to the
+  // previous/next day while browsing History day-by-day; Enter deletes the
   // selected email from the board only (kept in Gmail); Ctrl/Cmd+Enter also
   // moves it to Gmail Trash. Both delete shortcuts are fixed regardless of
   // the detail panel's "Also move to Gmail Trash" checkbox — the checkbox
@@ -331,6 +332,14 @@ function Dashboard({ userEmail, onLogout }) {
         return;
       }
 
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        if (view !== 'history' || historyMode !== 'day' || loading) return;
+        e.preventDefault();
+        if (e.key === 'ArrowUp' && canGoBack) stepDate(-1);
+        if (e.key === 'ArrowDown' && canGoForward) stepDate(1);
+        return;
+      }
+
       if (e.key === 'Enter') {
         if (!selected) return;
         e.preventDefault();
@@ -340,7 +349,7 @@ function Dashboard({ userEmail, onLogout }) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sortedVisible, selected, deleteNode]);
+  }, [sortedVisible, selected, deleteNode, view, historyMode, loading, canGoBack, canGoForward, stepDate]);
 
   return (
     <div className="page">
