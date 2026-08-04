@@ -1,4 +1,6 @@
 import pg from 'pg';
+import { DateTime } from 'luxon';
+import { todayInZone, zonedDayBounds, safeZone } from './tz.js';
 
 const { Pool } = pg;
 
@@ -129,28 +131,11 @@ export async function deleteById(userId, id) {
   await pool.query('DELETE FROM classified_emails WHERE user_id = $1 AND id = $2', [userId, id]);
 }
 
-// Fast, Gmail-free read of whatever's already classified for today for this
-// user — lets the frontend paint immediately while the slower Gmail+Gemini
-// fetch runs.
-export async function getTodaysClassified(userId) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-
-  const { rows } = await pool.query(
-    'SELECT * FROM classified_emails WHERE user_id = $1 AND email_date >= $2 AND email_date < $3 ORDER BY email_date DESC',
-    [userId, today, tomorrow]
-  );
-  return rows;
-}
-
-// Classified emails for one specific calendar day (server-local time, same
-// convention as getTodaysClassified) — powers the History day-by-day browser.
-export async function getClassifiedForDate(userId, dateStr) {
-  const start = new Date(`${dateStr}T00:00:00`);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 1);
+// Fast, Gmail-free read of whatever's already classified for today (in the
+// caller's timezone — see server/src/tz.js) for this user — lets the
+// frontend paint immediately while the slower Gmail+Gemini fetch runs.
+export async function getTodaysClassified(userId, timeZone) {
+  const { start, end } = zonedDayBounds(todayInZone(timeZone), timeZone);
 
   const { rows } = await pool.query(
     'SELECT * FROM classified_emails WHERE user_id = $1 AND email_date >= $2 AND email_date < $3 ORDER BY email_date DESC',
@@ -159,17 +144,31 @@ export async function getClassifiedForDate(userId, dateStr) {
   return rows;
 }
 
-// The earliest and most recent dates this user has any classified email for
-// — lets the frontend bound how far back the History day-navigator can go.
-export async function getClassifiedDateRange(userId) {
+// Classified emails for one specific calendar day, as experienced in the
+// caller's timezone — powers the History day-by-day browser.
+export async function getClassifiedForDate(userId, dateStr, timeZone) {
+  const { start, end } = zonedDayBounds(dateStr, timeZone);
+
+  const { rows } = await pool.query(
+    'SELECT * FROM classified_emails WHERE user_id = $1 AND email_date >= $2 AND email_date < $3 ORDER BY email_date DESC',
+    [userId, start, end]
+  );
+  return rows;
+}
+
+// The earliest and most recent dates this user has any classified email for,
+// as calendar dates in the caller's timezone — lets the frontend bound how
+// far back the History day-navigator can go.
+export async function getClassifiedDateRange(userId, timeZone) {
   const { rows } = await pool.query(
     'SELECT MIN(email_date) AS earliest, MAX(email_date) AS latest FROM classified_emails WHERE user_id = $1',
     [userId]
   );
   const { earliest, latest } = rows[0];
+  const zone = safeZone(timeZone);
   return {
-    earliest: earliest ? earliest.toISOString().slice(0, 10) : null,
-    latest: latest ? latest.toISOString().slice(0, 10) : null,
+    earliest: earliest ? DateTime.fromJSDate(earliest).setZone(zone).toFormat('yyyy-MM-dd') : null,
+    latest: latest ? DateTime.fromJSDate(latest).setZone(zone).toFormat('yyyy-MM-dd') : null,
   };
 }
 

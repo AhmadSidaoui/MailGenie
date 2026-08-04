@@ -2,6 +2,11 @@ import { DEMO_EMAILS } from './demoData';
 
 export const DEMO = import.meta.env.MODE === 'demo';
 
+// Sent on every date-bounded request so the server resolves "today"/day
+// boundaries in the browser's calendar, not its own (Render runs UTC,
+// which silently disagreed with anyone not near UTC around midnight).
+const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 // Mutable in-memory copy so deletes persist for the rest of the session
 // without ever touching the bundled DEMO_EMAILS constant.
 let demoStore = null;
@@ -16,7 +21,7 @@ function delay(ms) {
 
 export async function fetchCached() {
   if (DEMO) return { emails: getDemoStore() };
-  const res = await fetch('/api/emails/cached');
+  const res = await fetch(`/api/emails/cached?tz=${encodeURIComponent(TZ)}`);
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Request failed');
   return data;
@@ -27,7 +32,7 @@ export async function fetchToday() {
     await delay(500);
     return { emails: getDemoStore() };
   }
-  const res = await fetch('/api/emails/today');
+  const res = await fetch(`/api/emails/today?tz=${encodeURIComponent(TZ)}`);
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Request failed');
   return data;
@@ -47,7 +52,7 @@ export async function fetchDateRange() {
     const dates = getDemoStore().map((e) => localDateStr(e.date)).sort();
     return { earliest: dates[0] || null, latest: dates[dates.length - 1] || null };
   }
-  const res = await fetch('/api/emails/date-range');
+  const res = await fetch(`/api/emails/date-range?tz=${encodeURIComponent(TZ)}`);
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Request failed');
   return data;
@@ -59,7 +64,7 @@ export async function fetchForDate(dateStr) {
     await delay(200);
     return { emails: getDemoStore().filter((e) => localDateStr(e.date) === dateStr) };
   }
-  const res = await fetch(`/api/emails/by-date?date=${dateStr}`);
+  const res = await fetch(`/api/emails/by-date?date=${dateStr}&tz=${encodeURIComponent(TZ)}`);
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Request failed');
   return data;

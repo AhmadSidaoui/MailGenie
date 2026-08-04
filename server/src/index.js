@@ -18,6 +18,7 @@ import {
   getAllClassified,
 } from './db.js';
 import { authRouter, requireAuth } from './authRoutes.js';
+import { todayInZone } from './tz.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_DIST = path.join(__dirname, '..', '..', 'client', 'dist');
@@ -70,10 +71,12 @@ function rowToEmail(row) {
 
 // DB-only read, no Gmail/Gemini calls — lets the frontend paint instantly
 // with whatever's already classified while it kicks off the slower
-// /api/emails/today fetch in the background.
+// /api/emails/today fetch in the background. `tz` is the browser's IANA
+// timezone (see client/src/api.js) — "today" is a calendar concept and has
+// to be resolved in the user's zone, not the server's (Render runs UTC).
 app.get('/api/emails/cached', requireAuth, async (req, res) => {
   try {
-    const rows = await getTodaysClassified(req.user.id);
+    const rows = await getTodaysClassified(req.user.id, req.query.tz);
     const emails = rows.map(rowToEmail);
     res.json({ count: emails.length, emails });
   } catch (err) {
@@ -86,7 +89,7 @@ app.get('/api/emails/cached', requireAuth, async (req, res) => {
 // most recent day it has any data for.
 app.get('/api/emails/date-range', requireAuth, async (req, res) => {
   try {
-    const range = await getClassifiedDateRange(req.user.id);
+    const range = await getClassifiedDateRange(req.user.id, req.query.tz);
     res.json(range);
   } catch (err) {
     console.error(err);
@@ -104,7 +107,7 @@ app.get('/api/emails/by-date', requireAuth, async (req, res) => {
     if (!DATE_RE.test(date || '')) {
       return res.status(400).json({ error: 'date must be in YYYY-MM-DD format' });
     }
-    const rows = await getClassifiedForDate(req.user.id, date);
+    const rows = await getClassifiedForDate(req.user.id, date, req.query.tz);
     const emails = rows.map(rowToEmail);
     res.json({ count: emails.length, emails, date });
   } catch (err) {
@@ -128,7 +131,8 @@ app.get('/api/emails/all', requireAuth, async (req, res) => {
 
 app.get('/api/emails/today', requireAuth, async (req, res) => {
   try {
-    const emails = await fetchTodaysEmails(req.authClient);
+    const dateStr = todayInZone(req.query.tz);
+    const emails = await fetchTodaysEmails(req.authClient, { dateStr });
 
     const cached = await getCachedByIds(req.user.id, emails.map((e) => e.id));
     const toClassify = emails.filter((e) => !cached.has(e.id));

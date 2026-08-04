@@ -1,11 +1,8 @@
 import { google } from 'googleapis';
+import { DateTime } from 'luxon';
 
-function pad(n) {
-  return String(n).padStart(2, '0');
-}
-
-function formatDate(d) {
-  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+function formatDate(dateStr) {
+  return dateStr.replaceAll('-', '/');
 }
 
 function decodeBase64Url(data) {
@@ -55,16 +52,14 @@ function getHeader(headers, name) {
   return header?.value || '';
 }
 
-// Fetches inbox messages received "today" (local machine date) with bodies
-// decoded to plain text, ready to hand to the classifier.
-export async function fetchTodaysEmails(authClient, { maxResults = 50 } = {}) {
+// Fetches inbox messages received on `dateStr` (YYYY-MM-DD, the caller's
+// local calendar date — see server/src/tz.js) with bodies decoded to plain
+// text, ready to hand to the classifier.
+export async function fetchTodaysEmails(authClient, { dateStr, maxResults = 50 }) {
   const gmail = google.gmail({ version: 'v1', auth: authClient });
 
-  const today = new Date();
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-
-  const q = `in:inbox after:${formatDate(today)} before:${formatDate(tomorrow)}`;
+  const tomorrowStr = DateTime.fromISO(dateStr).plus({ days: 1 }).toFormat('yyyy-MM-dd');
+  const q = `in:inbox after:${formatDate(dateStr)} before:${formatDate(tomorrowStr)}`;
 
   const listRes = await gmail.users.messages.list({
     userId: 'me',
