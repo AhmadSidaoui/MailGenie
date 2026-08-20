@@ -4,13 +4,11 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import session from 'express-session';
 import connectPgSimple from 'connect-pg-simple';
-import { trashMessage, fetchTodaysEmails } from './gmail.js';
-import { classifyEmails } from './classify.js';
+import { trashMessage } from './gmail.js';
+import { syncDay } from './sync.js';
 import {
   pool,
   ensureSchema,
-  getCachedByIds,
-  insertClassified,
   deleteById,
   getTodaysClassified,
   getClassifiedForDate,
@@ -18,7 +16,8 @@ import {
   getAllClassified,
 } from './db.js';
 import { authRouter, requireAuth } from './authRoutes.js';
-import { todayInZone } from './tz.js';
+import { todayInZone, safeZone } from './tz.js';
+import { DateTime } from 'luxon';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_DIST = path.join(__dirname, '..', '..', 'client', 'dist');
@@ -132,29 +131,50 @@ app.get('/api/emails/all', requireAuth, async (req, res) => {
 app.get('/api/emails/today', requireAuth, async (req, res) => {
   try {
     const dateStr = todayInZone(req.query.tz);
-    const emails = await fetchTodaysEmails(req.authClient, { dateStr });
+    const { emails, cachedCount } = await syncDay(req.authClient, req.user.id, dateStr);
+    res.json({ count: emails.length, emails, cachedCount });
+  } catch (err) {
+    if (err.message?.includes('invalid_grant')) {
+      return res.status(401).json({ error: 'Gmail access was revoked. Please sign in again.' });
+    }
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
 
-    const cached = await getCachedByIds(req.user.id, emails.map((e) => e.id));
-    const toClassify = emails.filter((e) => !cached.has(e.id));
+const MAX_BACKFILL_DAYS = 62;
 
-    const freshlyClassified = await classifyEmails(toClassify);
-    const successful = freshlyClassified.filter((e) => e.categoryLabel !== 'Could not classify');
-    await insertClassified(req.user.id, successful);
+// On-demand catch-up: syncs every day in [start, end] (inclusive, YYYY-MM-DD,
+// in the caller's timezone) that "Today" never got a chance to fetch —
+// e.g. a stretch the app wasn't opened during. Same pipeline as /today,
+// just looped across a range; run sequentially (not in parallel) to stay
+// gentle on Gmail/Gemini rate limits for a multi-week backfill.
+app.post('/api/emails/backfill', requireAuth, async (req, res) => {
+  try {
+    const zone = safeZone(req.query.tz || req.body?.tz);
+    const { start, end } = req.body || {};
+    if (!DATE_RE.test(start || '') || !DATE_RE.test(end || '')) {
+      return res.status(400).json({ error: 'start and end must be in YYYY-MM-DD format' });
+    }
 
-    const merged = emails.map((e) => {
-      const row = cached.get(e.id);
-      if (row) {
-        return {
-          ...e,
-          category: row.category,
-          categoryLabel: row.category_label,
-          reason: row.reason,
-        };
-      }
-      return freshlyClassified.find((f) => f.id === e.id) || e;
-    });
+    let cursor = DateTime.fromISO(start, { zone });
+    const last = DateTime.fromISO(end, { zone });
+    if (!cursor.isValid || !last.isValid || cursor > last) {
+      return res.status(400).json({ error: 'start must be a valid date on or before end' });
+    }
+    if (last.diff(cursor, 'days').days > MAX_BACKFILL_DAYS) {
+      return res.status(400).json({ error: `range too large — max ${MAX_BACKFILL_DAYS} days` });
+    }
 
-    res.json({ count: merged.length, emails: merged, cachedCount: cached.size });
+    const days = [];
+    while (cursor <= last) {
+      const dateStr = cursor.toFormat('yyyy-MM-dd');
+      const { emails } = await syncDay(req.authClient, req.user.id, dateStr);
+      days.push({ date: dateStr, count: emails.length });
+      cursor = cursor.plus({ days: 1 });
+    }
+
+    res.json({ days, totalFetched: days.reduce((sum, d) => sum + d.count, 0) });
   } catch (err) {
     if (err.message?.includes('invalid_grant')) {
       return res.status(401).json({ error: 'Gmail access was revoked. Please sign in again.' });

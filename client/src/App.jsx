@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import EmailGraph, { CATEGORY_COLOR, CATEGORY_ORDER } from './EmailGraph';
+import EmailGraph, { CATEGORY_COLOR, CATEGORY_ORDER, nodeColor } from './EmailGraph';
 import GraphErrorBoundary from './GraphErrorBoundary';
 import {
   DEMO,
@@ -487,7 +487,7 @@ function Dashboard({ userEmail, onLogout }) {
               </button>
               <span
                 className="detail-badge"
-                style={{ background: `${CATEGORY_COLOR[selected.category]}22`, color: CATEGORY_COLOR[selected.category] }}
+                style={{ background: `${nodeColor(selected)}22`, color: nodeColor(selected) }}
               >
                 {selected.categoryLabel}
               </span>

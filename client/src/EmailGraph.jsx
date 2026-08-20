@@ -9,6 +9,26 @@ export const CATEGORY_COLOR = {
 };
 
 export const CATEGORY_ORDER = ['REJECTION', 'INTERVIEW', 'RECEIVED', 'NOT_JOB_RELATED', 'UNKNOWN'];
+
+// Cross-cutting highlight: emails tied to specific people/companies of
+// interest render in this color instead of their category's, regardless of
+// classification — "nikolaev" (not the full "denis nikolaev") so it still
+// catches a bare surname in a sender address or signature.
+const HIGHLIGHT_COLOR = '#c084fc';
+const HIGHLIGHT_TERMS = ['darsol', 'nikolaev'];
+
+function isHighlighted(email) {
+  const haystack = `${email.from || ''} ${email.subject || ''} ${email.snippet || ''} ${email.reason || ''}`.toLowerCase();
+  return HIGHLIGHT_TERMS.some((term) => haystack.includes(term));
+}
+
+// Exported so the detail panel (App.jsx) can color its badge to match the
+// node exactly, instead of falling back to the category color the moment
+// something is selected.
+export function nodeColor(email) {
+  return isHighlighted(email) ? HIGHLIGHT_COLOR : CATEGORY_COLOR[email.category] || '#999999';
+}
+
 const RADIUS = 170;
 const TURNS = 8;
 const SPAWN_DUR = 800;
@@ -120,7 +140,7 @@ export default function EmailGraph({ emails, loading, selectedId, onSelect }) {
     const ox = cur.x + (n.ox || 0);
     const oy = cur.y + (n.oy || 0);
     const oz = cur.z + (n.oz || 0);
-    const hex = CATEGORY_COLOR[n.category] || '#999999';
+    const hex = nodeColor(n);
     for (let i = 0; i < PARTICLES_PER_BURST; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
@@ -651,7 +671,7 @@ export default function EmailGraph({ emails, loading, selectedId, onSelect }) {
         if (p.alpha < 0.01) continue;
         const cx = W / 2 + p.x;
         const cy = H / 2 + p.y;
-        const hex = CATEGORY_COLOR[p.e.category] || '#999999';
+        const hex = nodeColor(p.e);
         const isActive = p.e.id === activeId;
         const isSibling = activeNode && p.e.category === activeNode.category;
         const dimmed = activeNode && !isSibling;
