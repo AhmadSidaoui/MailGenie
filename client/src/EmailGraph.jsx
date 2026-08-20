@@ -13,11 +13,12 @@ export const CATEGORY_ORDER = ['REJECTION', 'INTERVIEW', 'RECEIVED', 'NOT_JOB_RE
 // Cross-cutting highlight: emails tied to specific people/companies of
 // interest render in this color instead of their category's, regardless of
 // classification — "nikolaev" (not the full "denis nikolaev") so it still
-// catches a bare surname in a sender address or signature.
-const HIGHLIGHT_COLOR = '#c084fc';
+// catches a bare surname in a sender address or signature. Exported so
+// App.jsx can offer it as its own filter, alongside the category filters.
+export const HIGHLIGHT_COLOR = '#c084fc';
 const HIGHLIGHT_TERMS = ['darsol', 'nikolaev'];
 
-function isHighlighted(email) {
+export function isHighlighted(email) {
   const haystack = `${email.from || ''} ${email.subject || ''} ${email.snippet || ''} ${email.reason || ''}`.toLowerCase();
   return HIGHLIGHT_TERMS.some((term) => haystack.includes(term));
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import EmailGraph, { CATEGORY_COLOR, CATEGORY_ORDER, nodeColor } from './EmailGraph';
+import EmailGraph, { CATEGORY_COLOR, CATEGORY_ORDER, nodeColor, isHighlighted, HIGHLIGHT_COLOR } from './EmailGraph';
 import GraphErrorBoundary from './GraphErrorBoundary';
 import {
   DEMO,
@@ -13,7 +13,10 @@ import {
 } from './api';
 import './App.css';
 
-const FILTER_KEYS = ['ALL', 'REJECTION', 'INTERVIEW', 'RECEIVED', 'NOT_JOB_RELATED', 'UNKNOWN'];
+// 'HIGHLIGHT' isn't a classification category — it's the cross-cutting
+// purple tag (see EmailGraph's isHighlighted) offered as its own toggle
+// alongside the real categories.
+const TOGGLE_FILTER_KEYS = ['REJECTION', 'INTERVIEW', 'RECEIVED', 'NOT_JOB_RELATED', 'UNKNOWN', 'HIGHLIGHT'];
 const DEMO_EMAIL_ADDRESS = 'demo@example.com';
 const ALL_KEY = 'all'; // cache key for the "everything at once" history mode
 
@@ -111,7 +114,10 @@ function Dashboard({ userEmail, onLogout }) {
   const [emails, setEmails] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [filter, setFilter] = useState('ALL');
+  // Empty set = no filters active = show everything ("All"). Any number of
+  // category/highlight filters can be active at once; a node is visible if
+  // it matches ANY of them.
+  const [activeFilters, setActiveFilters] = useState(() => new Set());
   const [selected, setSelected] = useState(null);
   const [deleteFromGmail, setDeleteFromGmail] = useState(false);
 
@@ -294,8 +300,29 @@ function Dashboard({ userEmail, onLogout }) {
     acc[e.category] = (acc[e.category] || 0) + 1;
     return acc;
   }, {});
+  counts.HIGHLIGHT = emails.filter(isHighlighted).length;
 
-  const visible = filter === 'ALL' ? emails : emails.filter((e) => e.category === filter);
+  const toggleFilter = useCallback((key) => {
+    setActiveFilters((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    setSelected(null);
+  }, []);
+
+  const clearFilters = useCallback(() => {
+    setActiveFilters(new Set());
+    setSelected(null);
+  }, []);
+
+  const visible =
+    activeFilters.size === 0
+      ? emails
+      : emails.filter(
+          (e) => activeFilters.has(e.category) || (activeFilters.has('HIGHLIGHT') && isHighlighted(e))
+        );
 
   // Same ordering the helix itself lays nodes out in (grouped by category),
   // so Left/Right walk to the visually closest node — through the rest of
@@ -435,19 +462,23 @@ function Dashboard({ userEmail, onLogout }) {
       )}
 
       <div className="filters">
-        {FILTER_KEYS.map((key) => (
+        <button
+          className={activeFilters.size === 0 ? 'filter active' : 'filter'}
+          onClick={clearFilters}
+        >
+          {`All (${emails.length})`}
+        </button>
+        {TOGGLE_FILTER_KEYS.map((key) => (
           <button
             key={key}
-            className={filter === key ? 'filter active' : 'filter'}
-            onClick={() => {
-              setFilter(key);
-              setSelected(null);
-            }}
+            className={activeFilters.has(key) ? 'filter active' : 'filter'}
+            onClick={() => toggleFilter(key)}
           >
-            {key !== 'ALL' && (
-              <span className="dot" style={{ background: CATEGORY_COLOR[key] }} />
-            )}
-            {key === 'ALL' ? `All (${emails.length})` : `${key.replace('_', ' ')} (${counts[key] || 0})`}
+            <span
+              className="dot"
+              style={{ background: key === 'HIGHLIGHT' ? HIGHLIGHT_COLOR : CATEGORY_COLOR[key] }}
+            />
+            {key === 'HIGHLIGHT' ? `Purple (${counts.HIGHLIGHT})` : `${key.replace('_', ' ')} (${counts[key] || 0})`}
           </button>
         ))}
       </div>
