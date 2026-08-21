@@ -1,6 +1,9 @@
+import crypto from 'node:crypto';
 import pg from 'pg';
 import { DateTime } from 'luxon';
 import { todayInZone, zonedDayBounds, safeZone } from './tz.js';
+
+const MOBILE_SESSION_TTL_DAYS = 90;
 
 const { Pool } = pg;
 
@@ -66,6 +69,56 @@ export async function ensureSchema() {
     )
   `);
   await pool.query('CREATE INDEX IF NOT EXISTS "IDX_session_expire" ON session (expire)');
+
+  // Bearer-token sessions for the mobile app, which has no cookie jar to
+  // rely on. token_hash stores SHA-256(token), never the raw token, so a DB
+  // leak alone can't hand out live credentials.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS mobile_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at TIMESTAMPTZ NOT NULL
+    )
+  `);
+}
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+// Mints a new opaque bearer token for a mobile sign-in and stores its hash.
+// The raw token is returned once here and never persisted or logged.
+export async function createMobileSession(userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = DateTime.now().plus({ days: MOBILE_SESSION_TTL_DAYS }).toJSDate();
+  await pool.query(
+    'INSERT INTO mobile_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)',
+    [hashToken(token), userId, expiresAt]
+  );
+  return token;
+}
+
+// Resolves a bearer token to its user, or null if missing/expired. A valid
+// token's expiry slides forward on use, so an actively-used install never
+// gets logged out while an abandoned one eventually expires.
+export async function getUserByMobileToken(token) {
+  const tokenHash = hashToken(token);
+  const { rows } = await pool.query(
+    `SELECT u.* FROM mobile_sessions s
+     JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = $1 AND s.expires_at > now()`,
+    [tokenHash]
+  );
+  if (rows.length === 0) return null;
+
+  const expiresAt = DateTime.now().plus({ days: MOBILE_SESSION_TTL_DAYS }).toJSDate();
+  await pool.query('UPDATE mobile_sessions SET expires_at = $1 WHERE token_hash = $2', [expiresAt, tokenHash]);
+  return rows[0];
+}
+
+export async function deleteMobileSession(token) {
+  await pool.query('DELETE FROM mobile_sessions WHERE token_hash = $1', [hashToken(token)]);
 }
 
 // Finds or creates a user by their Google account id, keeping whatever
