@@ -31,9 +31,14 @@ export async function ensureSchema() {
       google_id TEXT UNIQUE NOT NULL,
       email TEXT NOT NULL,
       refresh_token TEXT,
+      timezone TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `);
+  // Added after the table already existed in production — IF NOT EXISTS
+  // makes this safe to run on every boot rather than needing a one-off
+  // migration step.
+  await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS timezone TEXT');
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS classified_emails (
@@ -140,6 +145,28 @@ export async function upsertUser({ googleId, email, refreshToken }) {
 export async function getUserById(id) {
   const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [id]);
   return rows[0] || null;
+}
+
+// Remembers the browser's IANA timezone against the user's row so the
+// background scheduler (server/src/scheduler.js) can resolve "today" for
+// them correctly even with no live request to read it from. Cheap to call
+// on every authenticated request — skipped entirely when it hasn't changed.
+export async function updateUserTimezone(userId, timeZone) {
+  if (!timeZone) return;
+  await pool.query(
+    'UPDATE users SET timezone = $1 WHERE id = $2 AND timezone IS DISTINCT FROM $1',
+    [timeZone, userId]
+  );
+}
+
+// Every user with a usable refresh token — what the scheduler loops over to
+// sync each account's "today" on a fixed interval, independent of whether
+// anyone has the app open.
+export async function getUsersForSync() {
+  const { rows } = await pool.query(
+    'SELECT id, email, refresh_token, timezone FROM users WHERE refresh_token IS NOT NULL'
+  );
+  return rows;
 }
 
 // Looks up which of today's Gmail message ids have already been classified

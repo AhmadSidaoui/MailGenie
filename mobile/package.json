@@ -23,5 +23,8 @@
     "ios": "expo start --ios",
     "web": "expo start --web"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "eas-cli": "^22.2.0"
+  }
 }

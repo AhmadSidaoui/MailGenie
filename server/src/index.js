@@ -18,6 +18,7 @@ import {
 import { authRouter, requireAuth } from './authRoutes.js';
 import { todayInZone, safeZone } from './tz.js';
 import { DateTime } from 'luxon';
+import { startScheduler } from './scheduler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_DIST = path.join(__dirname, '..', '..', 'client', 'dist');
@@ -222,6 +223,7 @@ ensureSchema()
     app.listen(PORT, () => {
       console.log(`Gmail Analyzer server running at http://localhost:${PORT}`);
     });
+    startScheduler();
   })
   .catch((err) => {
     console.error('Failed to set up the database:', err.message);

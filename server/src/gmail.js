@@ -54,20 +54,32 @@ function getHeader(headers, name) {
 
 // Fetches inbox messages received on `dateStr` (YYYY-MM-DD, the caller's
 // local calendar date — see server/src/tz.js) with bodies decoded to plain
-// text, ready to hand to the classifier.
-export async function fetchTodaysEmails(authClient, { dateStr, maxResults = 50 }) {
+// text, ready to hand to the classifier. `in:inbox` alone (no is:read/
+// is:unread) already matches both read and unread messages — Gmail only
+// excludes either when a query explicitly asks for one.
+export async function fetchTodaysEmails(authClient, { dateStr, maxResults = 500 }) {
   const gmail = google.gmail({ version: 'v1', auth: authClient });
 
   const tomorrowStr = DateTime.fromISO(dateStr).plus({ days: 1 }).toFormat('yyyy-MM-dd');
   const q = `in:inbox after:${formatDate(dateStr)} before:${formatDate(tomorrowStr)}`;
 
-  const listRes = await gmail.users.messages.list({
-    userId: 'me',
-    q,
-    maxResults,
-  });
+  // A single list call caps out at 100 results per page even if maxResults
+  // asks for more — a busy day used to silently lose everything past that
+  // cap since nextPageToken was never followed. Page through until either
+  // Gmail says there's nothing left or `maxResults` is reached.
+  const messages = [];
+  let pageToken;
+  do {
+    const listRes = await gmail.users.messages.list({
+      userId: 'me',
+      q,
+      maxResults: Math.min(100, maxResults - messages.length),
+      pageToken,
+    });
+    messages.push(...(listRes.data.messages || []));
+    pageToken = listRes.data.nextPageToken;
+  } while (pageToken && messages.length < maxResults);
 
-  const messages = listRes.data.messages || [];
   const results = [];
   let index = 0;
   const CONCURRENCY = 5;

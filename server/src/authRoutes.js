@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { generateAuthUrl, exchangeCodeForTokens, getGoogleProfile, getClientForUser, SCOPES } from './auth.js';
-import { upsertUser, getUserById, createMobileSession, getUserByMobileToken, deleteMobileSession } from './db.js';
+import {
+  upsertUser,
+  getUserById,
+  createMobileSession,
+  getUserByMobileToken,
+  deleteMobileSession,
+  updateUserTimezone,
+} from './db.js';
 
 export const authRouter = express.Router();
 
@@ -110,5 +117,10 @@ export async function requireAuth(req, res, next) {
   if (!user || !user.refresh_token) return res.status(401).json({ error: 'Not signed in' });
   req.user = user;
   req.authClient = getClientForUser(user.refresh_token);
+  // Fire-and-forget: keeps the stored timezone current for the background
+  // scheduler (server/src/scheduler.js) without making every request wait
+  // on it. A stale/missing value just falls back to UTC there, so losing an
+  // occasional update here is harmless.
+  if (req.query.tz) updateUserTimezone(user.id, req.query.tz).catch(() => {});
   next();
 }
