@@ -3,7 +3,7 @@ import { colors, fontSize, radius, spacing } from '../theme';
 
 // Port of client/src/App.jsx's `.header` — title/sync-note on the left,
 // user email + refresh/sign-out on the right.
-export default function Header({ userEmail, loading, showSyncNote, onRefresh, onLogout }) {
+export default function Header({ userEmail, loading, showSyncNote, onRefresh, onReset }) {
   return (
     <View style={styles.header}>
       <View style={styles.titleBlock}>
@@ -21,8 +21,8 @@ export default function Header({ userEmail, loading, showSyncNote, onRefresh, on
             <Text style={styles.buttonText}>Refresh</Text>
           )}
         </Pressable>
-        <Pressable style={[styles.button, styles.logoutButton]} onPress={onLogout}>
-          <Text style={styles.buttonText}>Sign out</Text>
+        <Pressable style={[styles.button, styles.logoutButton]} onPress={onReset}>
+          <Text style={styles.buttonText}>Reset demo</Text>
         </Pressable>
       </View>
     </View>

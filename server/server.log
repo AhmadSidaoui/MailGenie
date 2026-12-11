@@ -1,5 +1,0 @@
-
-> server@1.0.0 start
-> node src/index.js
-
-Gmail Analyzer server running at http://localhost:3901

@@ -1,36 +1,25 @@
-import { API_URL } from './config';
-import { getStoredToken } from './auth';
+import { DEMO_EMAILS } from './demoData';
 
-// Sent on every date-bounded request so the server resolves "today"/day
-// boundaries in the device's calendar, not its own — same reasoning as
-// client/src/api.js (Render runs UTC, which disagrees with local midnight).
-let cachedTz = null;
-function deviceTimeZone() {
-  if (cachedTz) return cachedTz;
-  try {
-    cachedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    cachedTz = 'UTC';
-  }
-  return cachedTz;
+// MailGenie runs in demo mode only: every call below is served from the
+// bundled sample inbox in demoData.js. Nothing is sent to a server and no
+// personal data is read or stored anywhere.
+export const DEMO = true;
+
+// Mutable in-memory copy so deletes persist for the rest of the session
+// without ever touching the bundled DEMO_EMAILS constant.
+let demoStore = null;
+function getDemoStore() {
+  if (!demoStore) demoStore = DEMO_EMAILS.map((e) => ({ ...e }));
+  return demoStore;
 }
 
-async function authedFetch(path, options = {}) {
-  const token = await getStoredToken();
-  const res = await fetch(`${API_URL}${path}`, {
-    ...options,
-    headers: {
-      ...(options.headers || {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    const err = new Error(data.error || 'Request failed');
-    err.status = res.status;
-    throw err;
-  }
-  return data;
+// Restores the original sample inbox (undoes any deletes).
+export function resetDemo() {
+  demoStore = null;
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function localDateStr(dateInput) {
@@ -41,33 +30,36 @@ export function localDateStr(dateInput) {
   return `${y}-${m}-${day}`;
 }
 
-export async function fetchMe() {
-  return authedFetch('/auth/me');
-}
-
 export async function fetchCached() {
-  return authedFetch(`/api/emails/cached?tz=${encodeURIComponent(deviceTimeZone())}`);
+  return { emails: getDemoStore() };
 }
 
+// Simulates the slower "sync + classify" round trip of the original app.
 export async function fetchToday() {
-  return authedFetch(`/api/emails/today?tz=${encodeURIComponent(deviceTimeZone())}`);
+  await delay(500);
+  return { emails: getDemoStore() };
 }
 
 // Bounds for the History day-navigator.
 export async function fetchDateRange() {
-  return authedFetch(`/api/emails/date-range?tz=${encodeURIComponent(deviceTimeZone())}`);
+  const dates = getDemoStore().map((e) => localDateStr(e.date)).sort();
+  return { earliest: dates[0] || null, latest: dates[dates.length - 1] || null };
 }
 
 // One specific day's emails — what History browses, one day at a time.
 export async function fetchForDate(dateStr) {
-  return authedFetch(`/api/emails/by-date?date=${dateStr}&tz=${encodeURIComponent(deviceTimeZone())}`);
+  await delay(200);
+  return { emails: getDemoStore().filter((e) => localDateStr(e.date) === dateStr) };
 }
 
-// Everything at once, capped — the alternative to browsing day by day.
+// Everything at once — the alternative to browsing day by day.
 export async function fetchAllHistory() {
-  return authedFetch('/api/emails/all');
+  await delay(300);
+  return { emails: getDemoStore() };
 }
 
-export async function deleteEmail(id, fromGmail) {
-  return authedFetch(`/api/emails/${id}?fromGmail=${fromGmail}`, { method: 'DELETE' });
+export async function deleteEmail(id) {
+  await delay(150);
+  demoStore = getDemoStore().filter((e) => e.id !== id);
+  return { ok: true };
 }

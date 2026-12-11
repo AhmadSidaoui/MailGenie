@@ -9,9 +9,5 @@ export default defineConfig(({ mode }) => ({
   server: {
     port: process.env.PORT ? Number(process.env.PORT) : 5174,
     strictPort: false,
-    proxy: {
-      '/api': { target: 'http://localhost:3901', changeOrigin: true },
-      '/auth': { target: 'http://localhost:3901', changeOrigin: true },
-    },
   },
 }))

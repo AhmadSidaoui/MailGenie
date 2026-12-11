@@ -14,6 +14,7 @@ import {
   fetchForDate,
   fetchAllHistory,
   deleteEmail,
+  resetDemo,
   localDateStr,
 } from '../api';
 import { isHighlighted } from '../emailHelpers';
@@ -34,7 +35,7 @@ function yesterdayStr() {
 // Port of client/src/App.jsx's `Dashboard` component — same state machine,
 // same cache-first loading strategy, same optimistic delete. Keyboard
 // shortcuts from the web version aren't ported (no keyboard on a tablet).
-export default function DashboardScreen({ userEmail, onLogout }) {
+export default function DashboardScreen({ userEmail }) {
   const [view, setView] = useState('today'); // 'today' | 'history'
   const [historyMode, setHistoryMode] = useState('day'); // 'day' | 'all'
   const [emails, setEmails] = useState([]);
@@ -42,7 +43,6 @@ export default function DashboardScreen({ userEmail, onLogout }) {
   const [error, setError] = useState(null);
   const [activeFilters, setActiveFilters] = useState(() => new Set());
   const [selected, setSelected] = useState(null);
-  const [deleteFromGmail, setDeleteFromGmail] = useState(false);
   const [historyDate, setHistoryDate] = useState(null);
   const [dateRange, setDateRange] = useState(null);
 
@@ -165,7 +165,7 @@ export default function DashboardScreen({ userEmail, onLogout }) {
     return enterHistoryDay();
   }, [view, historyMode, historyDate, load, loadAllHistory, loadForDate, enterHistoryDay]);
 
-  const deleteNode = useCallback((target, withGmailTrash) => {
+  const deleteNode = useCallback((target) => {
     if (!target) return;
     const dateKey = localDateStr(target.date);
 
@@ -176,7 +176,7 @@ export default function DashboardScreen({ userEmail, onLogout }) {
       if (list) cache.current.set(key, list.filter((e) => e.id !== target.id));
     }
 
-    deleteEmail(target.id, withGmailTrash).catch((err) => {
+    deleteEmail(target.id).catch((err) => {
       setEmails((prev) => (prev.some((e) => e.id === target.id) ? prev : [...prev, target]));
       for (const key of [dateKey, ALL_KEY]) {
         const list = cache.current.get(key);
@@ -187,9 +187,8 @@ export default function DashboardScreen({ userEmail, onLogout }) {
   }, []);
 
   const handleDelete = useCallback(() => {
-    deleteNode(selected, deleteFromGmail);
-    setDeleteFromGmail(false);
-  }, [selected, deleteFromGmail, deleteNode]);
+    deleteNode(selected);
+  }, [selected, deleteNode]);
 
   const counts = emails.reduce((acc, e) => {
     acc[e.category] = (acc[e.category] || 0) + 1;
@@ -224,7 +223,11 @@ export default function DashboardScreen({ userEmail, onLogout }) {
         loading={loading}
         showSyncNote={view === 'today' && loading && emails.length > 0}
         onRefresh={refresh}
-        onLogout={onLogout}
+        onReset={() => {
+          resetDemo();
+          cache.current.clear();
+          refresh();
+        }}
       />
 
       <Tabs
@@ -309,8 +312,6 @@ export default function DashboardScreen({ userEmail, onLogout }) {
           bottom-sheet variant can slide up from the true screen edge. */}
       <DetailSheet
         email={selected}
-        deleteFromGmail={deleteFromGmail}
-        onToggleDeleteFromGmail={setDeleteFromGmail}
         onDelete={handleDelete}
         onClose={() => setSelected(null)}
       />

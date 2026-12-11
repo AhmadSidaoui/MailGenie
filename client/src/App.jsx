@@ -2,7 +2,6 @@ import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import EmailGraph, { CATEGORY_COLOR, CATEGORY_ORDER, nodeColor, isHighlighted, HIGHLIGHT_COLOR } from './EmailGraph';
 import GraphErrorBoundary from './GraphErrorBoundary';
 import {
-  DEMO,
   fetchCached,
   fetchToday,
   fetchDateRange,
@@ -52,60 +51,7 @@ function stripEmailBrackets(from) {
 }
 
 export default function App() {
-  const [authChecked, setAuthChecked] = useState(DEMO);
-  const [userEmail, setUserEmail] = useState(DEMO ? DEMO_EMAIL_ADDRESS : null);
-  const [authError, setAuthError] = useState(null);
-
-  useEffect(() => {
-    if (DEMO) return;
-
-    const params = new URLSearchParams(window.location.search);
-    const err = params.get('auth_error');
-    if (err) {
-      const messages = {
-        sign_in_failed: 'Sign-in failed. Please try again.',
-        missing_scopes:
-          "Google didn't grant Gmail access, so sign-in can't continue. When you sign in again, make sure to approve every permission requested — including \"Read, compose, and send email\" — rather than declining any of them. If you're using a work or school Google account, its admin may be blocking third-party Gmail access entirely; try a personal Google account instead.",
-      };
-      setAuthError(messages[err] || err);
-      window.history.replaceState({}, '', window.location.pathname);
-    }
-
-    fetch('/auth/me')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => setUserEmail(data?.email || null))
-      .finally(() => setAuthChecked(true));
-  }, []);
-
-  if (!authChecked) {
-    return <div className="auth-screen" />;
-  }
-
-  if (!userEmail) {
-    return (
-      <div className="auth-screen">
-        <h1>Gmail Job Analyzer</h1>
-        <p>See today's job-application emails classified and mapped as a rotating sphere.</p>
-        {authError && <div className="error">{authError}</div>}
-        <a className="google-signin" href="/auth/google">
-          Sign in with Google
-        </a>
-      </div>
-    );
-  }
-
-  return (
-    <Dashboard
-      userEmail={userEmail}
-      onLogout={() => {
-        if (DEMO) {
-          window.location.reload();
-          return;
-        }
-        fetch('/auth/logout', { method: 'POST' }).finally(() => setUserEmail(null));
-      }}
-    />
-  );
+  return <Dashboard userEmail={DEMO_EMAIL_ADDRESS} onLogout={() => window.location.reload()} />;
 }
 
 function Dashboard({ userEmail, onLogout }) {
@@ -119,7 +65,6 @@ function Dashboard({ userEmail, onLogout }) {
   // it matches ANY of them.
   const [activeFilters, setActiveFilters] = useState(() => new Set());
   const [selected, setSelected] = useState(null);
-  const [deleteFromGmail, setDeleteFromGmail] = useState(false);
 
   // History is a day-by-day browser, bounded by [dateRange.earliest, yesterday]
   // — "today" always stays on the live Today tab, never shown here — plus an
@@ -145,8 +90,8 @@ function Dashboard({ userEmail, onLogout }) {
     }
   }, []);
 
-  // Slower, authoritative sync: fetches from Gmail and classifies anything
-  // new. Runs in the background — it never blocks the graph the user is
+  // Simulated sync: in the original app this fetched from Gmail and
+  // classified anything new; in demo mode it reloads the sample inbox. Runs in the background — it never blocks the graph the user is
   // already looking at, and preserves the current selection if it survives.
   const load = useCallback(async () => {
     setLoading(true);
@@ -263,14 +208,13 @@ function Dashboard({ userEmail, onLogout }) {
   }, [view, historyMode, historyDate, load, loadAllHistory, loadForDate, enterHistoryDay]);
 
   // Optimistic delete: the node vanishes from the graph the instant you
-  // click/press a key, before the network round-trip even starts — no
-  // confirmation dialog. The DELETE call (and the optional Gmail Trash call
-  // inside it) runs in the background; it's only rolled back — node
+  // click/press a key — no confirmation dialog. The delete call runs in the
+  // background; it's only rolled back — node
   // restored, error shown — if that call actually fails, which should be rare.
   // Every cache bucket the email could appear in (its own day, and/or the
   // "all" bucket) is kept in sync too, so navigating away and back can't
   // resurrect something already deleted.
-  const deleteNode = useCallback((target, withGmailTrash) => {
+  const deleteNode = useCallback((target) => {
     if (!target) return;
     const dateKey = localDateStr(target.date);
 
@@ -281,7 +225,7 @@ function Dashboard({ userEmail, onLogout }) {
       if (list) cache.current.set(key, list.filter((e) => e.id !== target.id));
     }
 
-    deleteEmail(target.id, withGmailTrash).catch((err) => {
+    deleteEmail(target.id).catch((err) => {
       setEmails((prev) => (prev.some((e) => e.id === target.id) ? prev : [...prev, target]));
       for (const key of [dateKey, ALL_KEY]) {
         const list = cache.current.get(key);
@@ -292,9 +236,8 @@ function Dashboard({ userEmail, onLogout }) {
   }, []);
 
   const handleDelete = useCallback(() => {
-    deleteNode(selected, deleteFromGmail);
-    setDeleteFromGmail(false);
-  }, [selected, deleteFromGmail, deleteNode]);
+    deleteNode(selected);
+  }, [selected, deleteNode]);
 
   const counts = emails.reduce((acc, e) => {
     acc[e.category] = (acc[e.category] || 0) + 1;
@@ -334,10 +277,7 @@ function Dashboard({ userEmail, onLogout }) {
 
   // Keyboard: Left/Right step through sortedVisible; Up/Down step to the
   // previous/next day while browsing History day-by-day; Enter deletes the
-  // selected email from the board only (kept in Gmail); Ctrl/Cmd+Enter also
-  // moves it to Gmail Trash. Both delete shortcuts are fixed regardless of
-  // the detail panel's "Also move to Gmail Trash" checkbox — the checkbox
-  // only governs the on-screen button.
+  // selected email from the board.
   useEffect(() => {
     function handleKeyDown(e) {
       const tag = document.activeElement?.tagName;
@@ -370,7 +310,7 @@ function Dashboard({ userEmail, onLogout }) {
       if (e.key === 'Enter') {
         if (!selected) return;
         e.preventDefault();
-        deleteNode(selected, e.ctrlKey || e.metaKey);
+        deleteNode(selected);
       }
     }
 
@@ -380,14 +320,12 @@ function Dashboard({ userEmail, onLogout }) {
 
   return (
     <div className="page">
-      {DEMO && (
-        <div className="demo-banner">
+      <div className="demo-banner">
           Demo mode — sample data, not a real inbox.{' '}
           <a href="https://github.com/AhmadSidaoui/MailGenie" target="_blank" rel="noreferrer">
             View source ↗
           </a>
         </div>
-      )}
       <header className="header">
         <div>
           <h1>Gmail Job Analyzer</h1>
@@ -401,7 +339,7 @@ function Dashboard({ userEmail, onLogout }) {
             {loading ? 'Loading…' : 'Refresh'}
           </button>
           <button className="logout-button" onClick={onLogout}>
-            Sign out
+            Reset demo
           </button>
         </div>
       </header>
@@ -528,30 +466,8 @@ function Dashboard({ userEmail, onLogout }) {
               </div>
               <p className="detail-reason">{selected.reason}</p>
               <p className="detail-snippet">{selected.snippet}</p>
-              {DEMO ? (
-                <span className="detail-link detail-link-disabled" title="Not a real inbox in demo mode">
-                  Open in Gmail ↗
-                </span>
-              ) : (
-                <a
-                  className="detail-link"
-                  href={`https://mail.google.com/mail/u/0/#all/${selected.threadId}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Open in Gmail ↗
-                </a>
-              )}
 
               <div className="detail-danger">
-                <label className="delete-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={deleteFromGmail}
-                    onChange={(e) => setDeleteFromGmail(e.target.checked)}
-                  />
-                  Also move to Gmail Trash
-                </label>
                 <button className="detail-delete" onClick={handleDelete}>
                   Remove from board
                 </button>

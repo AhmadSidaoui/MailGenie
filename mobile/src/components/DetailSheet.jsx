@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Linking, Pressable, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import BottomSheet, { BottomSheetScrollView } from '@gorhom/bottom-sheet';
 import { colors, fontSize, radius, spacing } from '../theme';
 import { formatDate, nodeColor, stripEmailBrackets } from '../emailHelpers';
@@ -10,7 +10,7 @@ import { formatDate, nodeColor, stripEmailBrackets } from '../emailHelpers';
 // landscape/tablet-wide layouts, @gorhom/bottom-sheet in portrait.
 const WIDE_BREAKPOINT = 640;
 
-function DetailContent({ email, deleteFromGmail, onToggleDeleteFromGmail, onDelete, onClose }) {
+function DetailContent({ email, onDelete, onClose }) {
   return (
     <View style={styles.content}>
       <View style={styles.headerRow}>
@@ -29,19 +29,8 @@ function DetailContent({ email, deleteFromGmail, onToggleDeleteFromGmail, onDele
       <Text style={styles.reason}>{email.reason}</Text>
       <Text style={styles.snippet}>{email.snippet}</Text>
 
-      <Pressable onPress={() => Linking.openURL(`https://mail.google.com/mail/u/0/#all/${email.threadId}`)}>
-        <Text style={styles.link}>Open in Gmail ↗</Text>
-      </Pressable>
 
       <View style={styles.danger}>
-        <View style={styles.checkboxRow}>
-          <Switch
-            value={deleteFromGmail}
-            onValueChange={onToggleDeleteFromGmail}
-            trackColor={{ true: colors.danger }}
-          />
-          <Text style={styles.checkboxLabel}>Also move to Gmail Trash</Text>
-        </View>
         <Pressable style={styles.deleteButton} onPress={onDelete}>
           <Text style={styles.deleteButtonText}>Remove from board</Text>
         </Pressable>
@@ -50,7 +39,7 @@ function DetailContent({ email, deleteFromGmail, onToggleDeleteFromGmail, onDele
   );
 }
 
-export default function DetailSheet({ email, deleteFromGmail, onToggleDeleteFromGmail, onDelete, onClose }) {
+export default function DetailSheet({ email, onDelete, onClose }) {
   const { width } = useWindowDimensions();
   const wide = width >= WIDE_BREAKPOINT;
   const bottomSheetRef = useRef(null);
@@ -67,8 +56,6 @@ export default function DetailSheet({ email, deleteFromGmail, onToggleDeleteFrom
       <View style={styles.floatingCard}>
         <DetailContent
           email={email}
-          deleteFromGmail={deleteFromGmail}
-          onToggleDeleteFromGmail={onToggleDeleteFromGmail}
           onDelete={onDelete}
           onClose={onClose}
         />
@@ -90,8 +77,6 @@ export default function DetailSheet({ email, deleteFromGmail, onToggleDeleteFrom
         {email && (
           <DetailContent
             email={email}
-            deleteFromGmail={deleteFromGmail}
-            onToggleDeleteFromGmail={onToggleDeleteFromGmail}
             onDelete={onDelete}
             onClose={onClose}
           />
@@ -173,24 +158,11 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     paddingTop: spacing.sm,
   },
-  link: {
-    color: colors.accent,
-    fontSize: fontSize.body,
-  },
   danger: {
     borderTopColor: colors.border,
     borderTopWidth: 1,
     paddingTop: spacing.md,
     gap: spacing.sm,
-  },
-  checkboxRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  checkboxLabel: {
-    color: colors.text,
-    fontSize: fontSize.sm,
   },
   deleteButton: {
     backgroundColor: colors.dangerBg,
